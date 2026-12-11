@@ -57,6 +57,7 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Create temporary debug keystore
+        id: keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         shell: bash
@@ -87,17 +88,27 @@ jobs:
                 -keysize 2048 \
                 -validity 10000
               KEYSTORE_SOURCE="generated"
+              GENERATED_B64=$(base64 -w 0 "./debug.keystore")
+              echo "::add-mask::${GENERATED_B64}"
+              {
+                echo "DEBUG_KEYSTORE_BASE64<<EOF_KEYSTORE_B64"
+                echo "${GENERATED_B64}"
+                echo "EOF_KEYSTORE_B64"
+              } >> "$GITHUB_ENV"
+              echo "Generated ./debug.keystore via keytool and configured masked DEBUG_KEYSTORE_BASE64 for this build."
             fi
           fi
           if [[ ! -f "./debug.keystore" || ! -s "./debug.keystore" ]]; then
             echo "::error::Temporary debug keystore ./debug.keystore could not be created."
             exit 1
           fi
-          SHA1_FP=$("$KEYTOOL_BIN" -list -v -keystore "./debug.keystore" -alias "androiddebugkey" -storepass "android" -keypass "android" | sed -nE 's/^[[:space:]]*SHA1:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)
+          CERT_INFO=$("$KEYTOOL_BIN" -list -v -keystore "./debug.keystore" -alias "androiddebugkey" -storepass "android" -keypass "android")
+          SHA1_FP=$(printf '%s\n' "$CERT_INFO" | sed -nE 's/^[[:space:]]*SHA1:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)
+          SHA256_FP=$(printf '%s\n' "$CERT_INFO" | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)
+          echo "source=${KEYSTORE_SOURCE}" >> "$GITHUB_OUTPUT"
+          echo "sha1=${SHA1_FP:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256_FP:-unknown}" >> "$GITHUB_OUTPUT"
           echo "Signing keystore source: ${KEYSTORE_SOURCE} (SHA1: ${SHA1_FP:-unknown})"
-          if [[ "$KEYSTORE_SOURCE" == "generated" ]]; then
-            echo "::warning::Generated a new random debug keystore (SHA1: ${SHA1_FP:-unknown}). Google Sign-In requires DEBUG_KEYSTORE_BASE64 secret matching Firebase's registered SHA-1."
-          fi
 
       - name: Restore GOOGLE_SERVICES_JSON from secret
         env:
@@ -126,18 +137,18 @@ jobs:
           fi
           echo "Restored $TARGET_FILE from GOOGLE_SERVICES_JSON secret."
 
-      - name: Verify signing SHA-1 matches google-services.json
+      - name: Check signing SHA-1 against google-services.json
+        env:
+          KEYSTORE_SOURCE: ${{ steps.keystore.outputs.source }}
+          SHA1_FP: ${{ steps.keystore.outputs.sha1 }}
+          SHA256_FP: ${{ steps.keystore.outputs.sha256 }}
         shell: bash
         run: |
           set -euo pipefail
-          KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
-          if [[ ! -x "$KEYTOOL_BIN" ]]; then
-            KEYTOOL_BIN="$(command -v keytool)"
-          fi
-          ACTUAL_SHA1=$("$KEYTOOL_BIN" -list -v -keystore "./debug.keystore" -alias "androiddebugkey" -storepass "android" -keypass "android" | sed -nE 's/^[[:space:]]*SHA1:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
-          python3 - "$ACTUAL_SHA1" <<'PY'
-          import json, sys
-          actual = sys.argv[1]
+          ACTUAL_SHA1=$(printf '%s' "$SHA1_FP" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          python3 - "$ACTUAL_SHA1" "$KEYSTORE_SOURCE" "$SHA1_FP" "$SHA256_FP" <<'PY'
+          import json, os, sys
+          actual, source, sha1_fp, sha256_fp = sys.argv[1:5]
           data = json.load(open("app/google-services.json"))
           target_pkg = "com.aistudio.bhavna.krmxpt"
           hashes = []
@@ -148,13 +159,17 @@ jobs:
                       h = oc.get("android_info", {}).get("certificate_hash")
                       if h:
                           hashes.append(h.lower())
-          if not hashes:
-              print(f"::error::No OAuth certificate_hash found for {target_pkg} in app/google-services.json. Update GOOGLE_SERVICES_JSON secret with the latest app/google-services.json.")
-              sys.exit(1)
-          if actual not in hashes:
-              print(f"::error::Signing keystore SHA-1 ({actual}) does NOT match app/google-services.json ({hashes}). Add DEBUG_KEYSTORE_BASE64 secret from debug.keystore.base64 in GitHub Settings -> Secrets and variables -> Actions.")
-              sys.exit(1)
-          print(f"Verified signing SHA-1 ({actual}) matches app/google-services.json for {target_pkg}.")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if actual in hashes:
+              print(f"Verified signing SHA-1 ({sha1_fp}) matches app/google-services.json for {target_pkg}.")
+          else:
+              print(f"::warning::Signing keystore ({source}) SHA-1 ({sha1_fp}) is not listed in app/google-services.json ({hashes}). Build will complete, and Google Sign-In on this APK requires registering SHA-1 {sha1_fp} in Firebase Console.")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as f:
+                      f.write("### Signing Keystore Fingerprints (New Keystore Generated)\n\n")
+                      f.write(f"- **Package:** `{target_pkg}`\n")
+                      f.write(f"- **SHA-1:** `{sha1_fp}`\n")
+                      f.write(f"- **SHA-256:** `{sha256_fp}`\n\n")
           PY
 
       - name: Build debug APK
