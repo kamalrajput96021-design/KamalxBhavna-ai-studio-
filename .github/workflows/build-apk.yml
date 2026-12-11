@@ -57,6 +57,8 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Create temporary debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -64,20 +66,37 @@ jobs:
           if [[ ! -x "$KEYTOOL_BIN" ]]; then
             KEYTOOL_BIN="$(command -v keytool)"
           fi
+          KEYSTORE_SOURCE="existing"
           if [[ ! -f "./debug.keystore" ]]; then
-            "$KEYTOOL_BIN" -genkeypair -v \
-              -keystore "./debug.keystore" \
-              -storepass "android" \
-              -alias "androiddebugkey" \
-              -keypass "android" \
-              -dname "CN=Android Debug,O=Android,C=US" \
-              -keyalg "RSA" \
-              -keysize 2048 \
-              -validity 10000
+            if [[ -n "${DEBUG_KEYSTORE_BASE64:-}" ]]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "./debug.keystore"
+              KEYSTORE_SOURCE="secret"
+              echo "Restored ./debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
+            elif [[ -f "./debug.keystore.base64" && -s "./debug.keystore.base64" ]]; then
+              tr -d '[:space:]' < "./debug.keystore.base64" | base64 -d > "./debug.keystore"
+              KEYSTORE_SOURCE="repo-base64"
+              echo "Restored ./debug.keystore from ./debug.keystore.base64."
+            else
+              "$KEYTOOL_BIN" -genkeypair -v \
+                -keystore "./debug.keystore" \
+                -storepass "android" \
+                -alias "androiddebugkey" \
+                -keypass "android" \
+                -dname "CN=Android Debug,O=Android,C=US" \
+                -keyalg "RSA" \
+                -keysize 2048 \
+                -validity 10000
+              KEYSTORE_SOURCE="generated"
+            fi
           fi
-          if [[ ! -f "./debug.keystore" ]]; then
+          if [[ ! -f "./debug.keystore" || ! -s "./debug.keystore" ]]; then
             echo "::error::Temporary debug keystore ./debug.keystore could not be created."
             exit 1
+          fi
+          SHA1_FP=$("$KEYTOOL_BIN" -list -v -keystore "./debug.keystore" -alias "androiddebugkey" -storepass "android" -keypass "android" | sed -nE 's/^[[:space:]]*SHA1:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n 1)
+          echo "Signing keystore source: ${KEYSTORE_SOURCE} (SHA1: ${SHA1_FP:-unknown})"
+          if [[ "$KEYSTORE_SOURCE" == "generated" ]]; then
+            echo "::warning::Generated a new random debug keystore (SHA1: ${SHA1_FP:-unknown}). Google Sign-In requires DEBUG_KEYSTORE_BASE64 secret matching Firebase's registered SHA-1."
           fi
 
       - name: Restore GOOGLE_SERVICES_JSON from secret
