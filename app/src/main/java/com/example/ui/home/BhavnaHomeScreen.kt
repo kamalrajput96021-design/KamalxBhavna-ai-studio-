@@ -1,6 +1,9 @@
 package com.example.ui.home
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -80,6 +85,7 @@ import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.firebase.getAppCheckDebugToken
 import com.example.model.AssistantState
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.BhavnaOrb
@@ -94,6 +100,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.BhavnaViewModel
 import com.example.viewmodel.SyncState
+import kotlinx.coroutines.launch
 
 @Composable
 fun BhavnaHomeScreen(
@@ -320,6 +327,14 @@ fun BhavnaHomeScreen(
                             exit = fadeOut()
                         ) {
                             val isError = assistantState is AssistantState.Error || !syncErrorMsg.isNullOrBlank()
+                            val displayMessage = syncErrorMsg ?: captionContent.orEmpty()
+                            val appCheckDebugToken = remember(isError, displayMessage) {
+                                if (isError && displayMessage.contains("App Check", ignoreCase = true)) {
+                                    getAppCheckDebugToken(context)
+                                } else {
+                                    null
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = if (isError) DangerRed.copy(alpha = 0.14f)
@@ -327,7 +342,7 @@ fun BhavnaHomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 8.dp)
-                                    .heightIn(max = 150.dp)
+                                    .heightIn(max = if (appCheckDebugToken != null) 210.dp else 150.dp)
                                     .border(
                                         1.dp,
                                         if (isError) DangerRed.copy(alpha = 0.45f) else GlassBorder,
@@ -355,10 +370,39 @@ fun BhavnaHomeScreen(
                                             }
                                         }
                                         Text(
-                                            text = syncErrorMsg ?: captionContent.orEmpty(),
+                                            text = displayMessage,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = if (isError) DangerRed else TextPrimary
                                         )
+                                        if (appCheckDebugToken != null) {
+                                            Text(
+                                                text = "Register this App Check debug token in Firebase Console -> App Check -> ${context.packageName} -> Manage debug tokens:\n$appCheckDebugToken",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    clipboard.setPrimaryClip(
+                                                        ClipData.newPlainText("App Check Debug Token", appCheckDebugToken)
+                                                    )
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar("App Check debug token copied")
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .padding(top = 4.dp)
+                                                    .testTag("copy_appcheck_debug_token_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ContentCopy,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Copy debug token")
+                                            }
+                                        }
                                         if (assistantState is AssistantState.Idle && lastTurn != null) {
                                             val extras = buildList {
                                                 if (lastTurn!!.savedMemories.isNotEmpty()) {
