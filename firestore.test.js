@@ -21,6 +21,7 @@ function validProfilePayload(uid, now) {
     userId: uid,
     firstName: "Kamal",
     lastName: "Rajput",
+    email: "kamal@example.com",
     voiceId: "PUCK",
     orbColor: "EMERALD_PULSE",
     memoryText: "Always reply concisely.",
@@ -122,6 +123,14 @@ test("Authenticated owner can create, read, and partially update own profile", a
     profileRef.update({
       firstName: "Future",
       updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  // Reject non-string email
+  await assertFails(
+    profileRef.update({
+      email: 12345,
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 });

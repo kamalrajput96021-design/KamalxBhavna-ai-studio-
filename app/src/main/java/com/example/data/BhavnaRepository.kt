@@ -134,6 +134,7 @@ class BhavnaRepository(
 
     suspend fun ensureProfileAndDefaults(
         displayName: String?,
+        email: String?,
         photoUrl: String?
     ): Result<Unit> {
         var path = "users"
@@ -142,17 +143,19 @@ class BhavnaRepository(
             val userDoc = db.collection("users").document(uid)
             path = userDoc.path
 
+            val parts = displayName?.trim()?.split(Regex("\\s+"), limit = 2).orEmpty()
+            val firstName = parts.getOrNull(0).orEmpty().take(80)
+            val lastName = parts.getOrNull(1).orEmpty().take(80)
+            val cleanEmail = email?.trim()?.takeIf { it.isNotBlank() }?.take(320)
+            val cleanPhoto = photoUrl?.trim()?.takeIf { it.isNotBlank() }?.take(500)
+
             val snapshot = userDoc.get().await()
             if (!snapshot.exists()) {
-                val parts = displayName?.trim()?.split(Regex("\\s+"), limit = 2).orEmpty()
-                val firstName = parts.getOrNull(0).orEmpty().take(80)
-                val lastName = parts.getOrNull(1).orEmpty().take(80)
-                val cleanPhoto = photoUrl?.takeIf { it.isNotBlank() }?.take(500)
-
                 val payload = buildMap<String, Any> {
                     put("userId", uid)
                     put("firstName", firstName)
                     put("lastName", lastName)
+                    if (cleanEmail != null) put("email", cleanEmail)
                     put("voiceId", VoiceOption.PUCK.id)
                     put("orbColor", OrbColorTheme.EMERALD_PULSE.id)
                     put("memoryText", "")
@@ -182,6 +185,24 @@ class BhavnaRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
+                }
+            } else {
+                val missingUpdates = mutableMapOf<String, Any>()
+                if (cleanEmail != null && snapshot.getString("email").isNullOrBlank()) {
+                    missingUpdates["email"] = cleanEmail
+                }
+                if (cleanPhoto != null && snapshot.getString("avatarUri").isNullOrBlank()) {
+                    missingUpdates["avatarUri"] = cleanPhoto
+                }
+                if (firstName.isNotBlank() && snapshot.getString("firstName").isNullOrBlank()) {
+                    missingUpdates["firstName"] = firstName
+                }
+                if (lastName.isNotBlank() && snapshot.getString("lastName").isNullOrBlank()) {
+                    missingUpdates["lastName"] = lastName
+                }
+                if (missingUpdates.isNotEmpty()) {
+                    missingUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                    userDoc.update(missingUpdates).await()
                 }
             }
             Result.success(Unit)

@@ -17,6 +17,10 @@
           "type": "string",
           "description": "User last name."
         },
+        "email": {
+          "type": "string",
+          "description": "User Google account email address."
+        },
         "voiceId": {
           "type": "string",
           "enum": ["PUCK", "KORE"],

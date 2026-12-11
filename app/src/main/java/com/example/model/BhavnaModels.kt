@@ -42,6 +42,7 @@ data class UserProfile(
     val userId: String = "",
     val firstName: String = "",
     val lastName: String = "",
+    val email: String = "",
     val voiceId: String = VoiceOption.PUCK.id,
     val orbColor: String = OrbColorTheme.EMERALD_PULSE.id,
     val memoryText: String = "",

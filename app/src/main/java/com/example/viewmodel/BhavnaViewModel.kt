@@ -59,6 +59,7 @@ class BhavnaViewModel(
     private val voiceEngine: VoiceEngine,
     private val currentUserId: String,
     private val userDisplayName: String?,
+    private val userEmail: String?,
     private val userPhotoUrl: String?
 ) : ViewModel() {
 
@@ -119,7 +120,11 @@ class BhavnaViewModel(
 
     init {
         viewModelScope.launch {
-            val result = repository.ensureProfileAndDefaults(userDisplayName, userPhotoUrl)
+            val result = repository.ensureProfileAndDefaults(
+                displayName = userDisplayName,
+                email = userEmail,
+                photoUrl = userPhotoUrl
+            )
             result.onFailure { e ->
                 _syncError.value = e.localizedMessage ?: "Failed to initialize profile."
             }

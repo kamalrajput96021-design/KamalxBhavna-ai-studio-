@@ -90,6 +90,7 @@ fun BhavnaAppRoot() {
                             voiceEngine = VoiceEngine(app),
                             currentUserId = uid,
                             userDisplayName = user.displayName,
+                            userEmail = user.email,
                             userPhotoUrl = user.photoUrl?.toString()
                         )
                     }

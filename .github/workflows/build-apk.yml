@@ -117,7 +117,7 @@ jobs:
           if printf '%s' "$GOOGLE_SERVICES_JSON" | python3 -c "import sys, json; json.load(sys.stdin)" 2>/dev/null; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > "$TARGET_FILE"
           else
-            printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > "$TARGET_FILE"
+            printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]' | base64 -d > "$TARGET_FILE"
             python3 -c "import json; json.load(open('$TARGET_FILE'))"
           fi
           if [[ ! -f "$TARGET_FILE" || ! -s "$TARGET_FILE" ]]; then
