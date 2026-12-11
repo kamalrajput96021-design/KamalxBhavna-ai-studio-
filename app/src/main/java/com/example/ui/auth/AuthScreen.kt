@@ -3,7 +3,10 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -212,8 +215,11 @@ fun AuthScreen(
                                 errorMessage = msg
                             },
                             scope = scope,
-                            onAuthCancelled = {
+                            onAuthCancelled = { diagnostic ->
                                 isLoading = false
+                                if (diagnostic != null) {
+                                    errorMessage = diagnostic
+                                }
                             }
                         )
                     },
@@ -320,13 +326,37 @@ fun attemptAutoSignIn(
     }
 }
 
+@Suppress("DEPRECATION")
+private fun getApkSigningSha1(context: Context): String? {
+    return try {
+        val pm = context.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(
+                context.packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            info.signingInfo?.let { signingInfo ->
+                if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+                else signingInfo.signingCertificateHistory
+            }
+        } else {
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
+        }
+        val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { byte -> "%02X".format(byte) }
+    } catch (_: Exception) {
+        null
+    }
+}
+
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String?) -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
@@ -344,6 +374,7 @@ fun onGoogleSignInClicked(
         .build()
 
     scope.launch {
+        val startedAtMs = System.currentTimeMillis()
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -356,12 +387,25 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val elapsedMs = System.currentTimeMillis() - startedAtMs
+            val diagnostic = if (elapsedMs > 700L) {
+                val sha1 = getApkSigningSha1(context)
+                if (sha1 != null) {
+                    "Google Sign-In was rejected after selecting your account. Register this APK's SHA-1 in Firebase Console for ${context.packageName}: $sha1"
+                } else {
+                    "Google Sign-In was cancelled before completion. Verify this APK's SHA-1 fingerprint is registered in Firebase."
+                }
+            } else {
+                null
+            }
+            onAuthCancelled(diagnostic)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NoCredentialException) {
             Log.e("Auth", "No Google credentials available or SHA-1 mismatch", e)
-            onAuthError("No Google account available or app signing SHA-1 is not authorized in Firebase.")
+            val sha1 = getApkSigningSha1(context)
+            val shaHint = if (sha1 != null) " (APK SHA-1: $sha1)" else ""
+            onAuthError("No Google account available or app signing SHA-1 is not authorized in Firebase$shaHint.")
         } catch (e: GetCredentialProviderConfigurationException) {
             Log.e("Auth", "Credential Manager provider configuration error", e)
             onAuthError("Google Sign-In service is unavailable or misconfigured on this device.")
