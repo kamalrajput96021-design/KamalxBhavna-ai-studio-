@@ -1,0 +1,211 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile, assistant voice preference, theme color, always-remembered memory note, and assistant feature toggles for Bhavna.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase user UID."
+        },
+        "firstName": {
+          "type": "string",
+          "description": "User first name."
+        },
+        "lastName": {
+          "type": "string",
+          "description": "User last name."
+        },
+        "voiceId": {
+          "type": "string",
+          "enum": ["PUCK", "KORE"],
+          "description": "Selected assistant voice profile: Male (Puck) or Female (Kore)."
+        },
+        "orbColor": {
+          "type": "string",
+          "enum": [
+            "CYBER_NEON",
+            "ULTRA_VIOLET",
+            "CRIMSON_FIRE",
+            "EMERALD_PULSE",
+            "SUNSET_GOLD",
+            "STEALTH_ICE"
+          ],
+          "description": "Selected orb visual color theme."
+        },
+        "memoryText": {
+          "type": "string",
+          "description": "Freeform persistent memory instructions Bhavna always remembers about the user."
+        },
+        "avatarUri": {
+          "type": "string",
+          "description": "Optional URI string for the user's profile avatar."
+        },
+        "screenReadingEnabled": {
+          "type": "boolean",
+          "description": "Whether Screen reading mode is enabled."
+        },
+        "screenControlEnabled": {
+          "type": "boolean",
+          "description": "Whether Screen control mode is enabled."
+        },
+        "heyBhavnaEnabled": {
+          "type": "boolean",
+          "description": "Whether Hey Bhavna wake phrase listening is enabled."
+        },
+        "bubbleOnHeyBhavnaEnabled": {
+          "type": "boolean",
+          "description": "Whether compact listening bubble mode is enabled for Hey Bhavna."
+        },
+        "callAssistantEnabled": {
+          "type": "boolean",
+          "description": "Whether Call assistant preference is enabled."
+        },
+        "notificationAccessEnabled": {
+          "type": "boolean",
+          "description": "Whether Notification access preference is enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when profile was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "firstName",
+        "lastName",
+        "voiceId",
+        "orbColor",
+        "memoryText",
+        "screenReadingEnabled",
+        "screenControlEnabled",
+        "heyBhavnaEnabled",
+        "bubbleOnHeyBhavnaEnabled",
+        "callAssistantEnabled",
+        "notificationAccessEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedMemory": {
+      "title": "SavedMemory",
+      "description": "Individual memory facts saved by Bhavna or edited by the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "content": {
+          "type": "string",
+          "description": "Remembered fact or instruction."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["assistant", "user"],
+          "description": "Origin of the memory entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": ["userId", "content", "source", "createdAt", "updatedAt"]
+    },
+    "ReminderItem": {
+      "title": "ReminderItem",
+      "description": "Voice or user-created reminder managed by Bhavna.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Reminder title."
+        },
+        "triggerTimeLabel": {
+          "type": "string",
+          "description": "Human-readable reminder time or schedule label."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the reminder is completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": ["userId", "title", "triggerTimeLabel", "completed", "createdAt", "updatedAt"]
+    },
+    "RoutineItem": {
+      "title": "RoutineItem",
+      "description": "Multi-step assistant routine such as Good morning.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Routine display title."
+        },
+        "steps": {
+          "type": "array",
+          "description": "Ordered list of step identifiers executed in sequence."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": ["userId", "title", "steps", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile, assistant settings, and persistent memory note."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/SavedMemory" },
+      "description": "Facts saved by Bhavna for the authenticated user."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/ReminderItem" },
+      "description": "Reminders created by voice or manual entry for the authenticated user."
+    },
+    "/users/{userId}/routines/{routineId}": {
+      "schema": { "$ref": "#/entities/RoutineItem" },
+      "description": "Automated multi-step routines for the authenticated user."
+    }
+  }
+}

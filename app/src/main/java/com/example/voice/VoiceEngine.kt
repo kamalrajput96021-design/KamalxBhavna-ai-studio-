@@ -1,0 +1,234 @@
+package com.example.voice
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import com.example.model.VoiceOption
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
+import java.util.UUID
+
+private const val TAG = "VoiceEngine"
+
+class VoiceEngine(context: Context) {
+
+    private val appContext = context.applicationContext
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private val _partialTranscript = MutableStateFlow("")
+    val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
+
+    private val _isSpeaking = MutableStateFlow(false)
+    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private var onResultCallback: ((String) -> Unit)? = null
+    private var onErrorCallback: ((String) -> Unit)? = null
+
+    init {
+        tts = TextToSpeech(appContext) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.language = Locale.getDefault()
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        _isSpeaking.value = true
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        _isSpeaking.value = false
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        _isSpeaking.value = false
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        _isSpeaking.value = false
+                    }
+                })
+            }
+        }
+    }
+
+    fun isSpeechRecognitionAvailable(): Boolean =
+        SpeechRecognizer.isRecognitionAvailable(appContext)
+
+    fun isTtsReady(): Boolean = ttsReady
+
+    fun startListening(
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!isSpeechRecognitionAvailable()) {
+            onError("Speech recognition service is unavailable on this device. Tap the keyboard icon to type instead.")
+            return
+        }
+
+        stopSpeaking()
+        onResultCallback = onResult
+        onErrorCallback = onError
+        _partialTranscript.value = ""
+        _audioLevel.value = 0.15f
+
+        try {
+            speechRecognizer?.destroy()
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+            speechRecognizer = recognizer
+
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    _audioLevel.value = 0.25f
+                }
+
+                override fun onBeginningOfSpeech() {
+                    _audioLevel.value = 0.45f
+                }
+
+                override fun onRmsChanged(rmsdB: Float) {
+                    val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.08f, 1f)
+                    _audioLevel.value = normalized
+                }
+
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                override fun onEndOfSpeech() {
+                    _audioLevel.value = 0.1f
+                }
+
+                override fun onError(error: Int) {
+                    _audioLevel.value = 0f
+                    val message = when (error) {
+                        SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                            "Speech service needs network access. Try typing your message."
+                        SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Tap the mic and try again."
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic or type below."
+                        else -> "Voice capture stopped ($error). You can also type below."
+                    }
+                    onErrorCallback?.invoke(message)
+                }
+
+                override fun onResults(results: Bundle?) {
+                    _audioLevel.value = 0f
+                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val spoken = matches?.firstOrNull()?.trim().orEmpty()
+                    if (spoken.isNotEmpty()) {
+                        _partialTranscript.value = spoken
+                        onResultCallback?.invoke(spoken)
+                    } else {
+                        onErrorCallback?.invoke("Didn't hear any words. Please try again.")
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val matches =
+                        partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val text = matches?.firstOrNull()?.trim().orEmpty()
+                    if (text.isNotEmpty()) {
+                        _partialTranscript.value = text
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            recognizer.startListening(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start SpeechRecognizer", e)
+            _audioLevel.value = 0f
+            onError("Could not start microphone listener. Try typing below.")
+        }
+    }
+
+    fun stopListening() {
+        _audioLevel.value = 0f
+        try {
+            speechRecognizer?.stopListening()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun speak(text: String, voiceOption: VoiceOption, muted: Boolean) {
+        if (muted || !ttsReady || text.isBlank()) {
+            _isSpeaking.value = false
+            return
+        }
+        try {
+            tts?.setPitch(voiceOption.ttsPitch)
+            tts?.setSpeechRate(voiceOption.ttsRate)
+            val availableVoices = tts?.voices
+            if (!availableVoices.isNullOrEmpty()) {
+                val targetLocale = Locale.getDefault().language
+                val candidate = availableVoices.firstOrNull { v ->
+                    v.locale.language == targetLocale &&
+                        !v.isNetworkConnectionRequired &&
+                        if (voiceOption == VoiceOption.KORE) {
+                            v.name.contains("female", ignoreCase = true) ||
+                                v.name.contains("sfg", ignoreCase = true) ||
+                                v.name.contains("f00", ignoreCase = true)
+                        } else {
+                            v.name.contains("male", ignoreCase = true) ||
+                                v.name.contains("iom", ignoreCase = true) ||
+                                v.name.contains("m00", ignoreCase = true)
+                        }
+                }
+                if (candidate != null) {
+                    tts?.voice = candidate
+                }
+            }
+            val utteranceId = UUID.randomUUID().toString()
+            _isSpeaking.value = true
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        } catch (e: Exception) {
+            Log.e(TAG, "TTS speak failed", e)
+            _isSpeaking.value = false
+        }
+    }
+
+    fun stopSpeaking() {
+        _isSpeaking.value = false
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun release() {
+        _audioLevel.value = 0f
+        _isSpeaking.value = false
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
+    }
+}

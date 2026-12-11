@@ -1,0 +1,362 @@
+package com.example.ui.components
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.model.UserProfile
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.OrbColorTheme
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+@Composable
+fun BhavnaOverflowMenu(
+    profile: UserProfile,
+    activeTheme: OrbColorTheme,
+    onSelectOrbColor: (OrbColorTheme) -> Unit,
+    onToggleFeature: (fieldName: String, enabled: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showColourSubmenu by remember { mutableStateOf(false) }
+
+    BackHandler {
+        if (showColourSubmenu) {
+            showColourSubmenu = false
+        } else {
+            onDismiss()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.25f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .statusBarsPadding()
+            .padding(top = 66.dp, end = 16.dp, start = 16.dp),
+        contentAlignment = Alignment.TopEnd
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xE8131B18),
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .widthIn(min = 268.dp, max = 324.dp)
+                .heightIn(max = 540.dp)
+                .border(1.dp, GlassBorder, RoundedCornerShape(22.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            AnimatedContent(
+                targetState = showColourSubmenu,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "overflow_menu_content"
+            ) { isColourPage ->
+                if (!isColourPage) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showColourSubmenu = true }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .testTag("menu_colour_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Palette,
+                                contentDescription = "Colour theme",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = "Colour",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(activeTheme.dotColor)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open colour list",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
+
+                        MenuToggleRow(
+                            title = "Screen reading",
+                            subtitle = "Bhavna can see what is on your screen",
+                            checked = profile.screenReadingEnabled,
+                            accent = activeTheme.accent,
+                            testTag = "toggle_screen_reading",
+                            onCheckedChange = {
+                                onToggleFeature("screenReadingEnabled", it)
+                            }
+                        )
+
+                        MenuToggleRow(
+                            title = "Screen control",
+                            subtitle = "Bhavna can tap, type and scroll for you",
+                            checked = profile.screenControlEnabled,
+                            accent = activeTheme.accent,
+                            testTag = "toggle_screen_control",
+                            onCheckedChange = {
+                                onToggleFeature("screenControlEnabled", it)
+                            }
+                        )
+
+                        MenuToggleRow(
+                            title = "Hey Bhavna",
+                            subtitle = "Say 'Hey Bhavna' to open Bhavna from anywhere (beta)",
+                            statusNote = if (profile.heyBhavnaEnabled) "Hey Bhavna is on." else null,
+                            checked = profile.heyBhavnaEnabled,
+                            accent = activeTheme.accent,
+                            testTag = "toggle_hey_bhavna",
+                            onCheckedChange = {
+                                onToggleFeature("heyBhavnaEnabled", it)
+                            }
+                        )
+
+                        MenuToggleRow(
+                            title = "Bubble on Hey Bhavna",
+                            subtitle = "When you say Hey Bhavna, Bhavna listens in a small bubble and does not open the app.",
+                            checked = profile.bubbleOnHeyBhavnaEnabled,
+                            accent = activeTheme.accent,
+                            testTag = "toggle_bubble_hey_bhavna",
+                            onCheckedChange = {
+                                onToggleFeature("bubbleOnHeyBhavnaEnabled", it)
+                            }
+                        )
+
+                        MenuToggleRow(
+                            title = "Call assistant",
+                            subtitle = "Bhavna tells you who is calling and can answer or end calls by voice.",
+                            checked = profile.callAssistantEnabled,
+                            accent = activeTheme.accent,
+                            testTag = "toggle_call_assistant",
+                            onCheckedChange = {
+                                onToggleFeature("callAssistantEnabled", it)
+                            }
+                        )
+
+                        MenuToggleRow(
+                            title = "Notification access",
+                            subtitle = "Bhavna can read your notifications and control music, only when you ask.",
+                            checked = profile.notificationAccessEnabled,
+                            accent = activeTheme.accent,
+                            testTag = "toggle_notification_access",
+                            onCheckedChange = {
+                                onToggleFeature("notificationAccessEnabled", it)
+                            }
+                        )
+
+                        Text(
+                            text = "Payment apps like Google Pay and PhonePe are always protected.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showColourSubmenu = false }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("colour_back_button"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = "Back to menu",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Colour",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                        }
+
+                        HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        OrbColorTheme.entries.forEach { themeOption ->
+                            val isSelected = themeOption == activeTheme
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (isSelected) Color.White.copy(alpha = 0.14f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        onSelectOrbColor(themeOption)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 13.dp)
+                                    .testTag("colour_option_${themeOption.id}"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(themeOption.dotColor)
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Text(
+                                    text = themeOption.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+    statusNote: String? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            if (!statusNote.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = statusNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = accent
+                )
+            }
+        }
+
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = accent,
+                uncheckedThumbColor = Color(0xFFB4C2BC),
+                uncheckedTrackColor = Color(0xFF28332E),
+                uncheckedBorderColor = Color(0xFF3A4942)
+            )
+        )
+    }
+}
