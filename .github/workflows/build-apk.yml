@@ -80,6 +80,33 @@ jobs:
             exit 1
           fi
 
+      - name: Restore google-services.json from secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET_FILE="app/google-services.json"
+          if [[ -f "$TARGET_FILE" && -s "$TARGET_FILE" ]]; then
+            echo "Using existing $TARGET_FILE from repository."
+            exit 0
+          fi
+          if [[ -z "${GOOGLE_SERVICES_JSON:-}" ]]; then
+            echo "::error::$TARGET_FILE is missing and secret GOOGLE_SERVICES_JSON is not set. Add GOOGLE_SERVICES_JSON in GitHub Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if printf '%s' "$GOOGLE_SERVICES_JSON" | python3 -c "import sys, json; json.load(sys.stdin)" 2>/dev/null; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > "$TARGET_FILE"
+          else
+            printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > "$TARGET_FILE"
+            python3 -c "import json; json.load(open('$TARGET_FILE'))"
+          fi
+          if [[ ! -f "$TARGET_FILE" || ! -s "$TARGET_FILE" ]]; then
+            echo "::error::Failed to write valid $TARGET_FILE from GOOGLE_SERVICES_JSON secret."
+            exit 1
+          fi
+          echo "Restored $TARGET_FILE from GOOGLE_SERVICES_JSON secret."
+
       - name: Build debug APK
         shell: bash
         run: gradle :app:assembleDebug --stacktrace --no-daemon
