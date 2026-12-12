@@ -1,6 +1,7 @@
 package com.example.ui.home
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,7 +30,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -41,15 +42,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Keyboard
@@ -80,12 +78,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -96,8 +92,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.firebase.getAppCheckDebugToken
 import com.example.model.AssistantState
+import com.example.service.BhavnaAccessibilityService
+import com.example.service.BhavnaNotificationListenerService
 import com.example.service.BhavnaServiceBridge
 import com.example.ui.auth.signOutUser
+import com.example.ui.chat.BhavnaChatScreen
 import com.example.ui.components.BhavnaOrb
 import com.example.ui.components.BhavnaOverflowMenu
 import com.example.ui.components.BhavnaWaveformPromptRow
@@ -117,9 +116,12 @@ import kotlinx.coroutines.launch
 
 private enum class PendingPermissionAction {
     NONE,
-    START_SINGLE_VOICE,
+    START_ORB_VOICE,
+    START_CHAT_VOICE,
     ENABLE_CONTINUOUS_SERVICE,
-    ENABLE_FLOATING_PANEL
+    ENABLE_FLOATING_PANEL,
+    ENABLE_ACCESSIBILITY_FEATURE,
+    ENABLE_NOTIFICATION_FEATURE
 }
 
 private fun readPermissionSnapshot(context: Context): PermissionSnapshot {
@@ -133,13 +135,22 @@ private fun readPermissionSnapshot(context: Context): PermissionSnapshot {
             Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
     val overlayGranted = BhavnaServiceBridge.canDrawOverlays(context)
+    val accessibilityGranted = BhavnaAccessibilityService.isAccessibilityEnabled(context)
+    val notificationAccessGranted = BhavnaNotificationListenerService.isNotificationAccessEnabled(context)
+    val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val batteryIgnored = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+        (powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true)
     return PermissionSnapshot(
         micGranted = micGranted,
         notificationsGranted = notificationsGranted,
-        overlayGranted = overlayGranted
+        overlayGranted = overlayGranted,
+        accessibilityGranted = accessibilityGranted,
+        notificationAccessGranted = notificationAccessGranted,
+        batteryOptimizationIgnored = batteryIgnored
     )
 }
 
+@SuppressLint("BatteryLife")
 @Composable
 fun BhavnaHomeScreen(
     viewModel: BhavnaViewModel,
@@ -153,12 +164,25 @@ fun BhavnaHomeScreen(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val assistantState by viewModel.assistantState.collectAsStateWithLifecycle()
+    val continuousOrbActive by viewModel.continuousOrbActive.collectAsStateWithLifecycle()
     val lastTurn by viewModel.lastTurn.collectAsStateWithLifecycle()
     val audioLevel by viewModel.audioLevel.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+    val pendingVmPermission by viewModel.pendingPermissionPrompt.collectAsStateWithLifecycle()
     val selfTestResults by viewModel.selfTestResults.collectAsStateWithLifecycle()
     val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
+
+    val isChatOpen by viewModel.isChatOpen.collectAsStateWithLifecycle()
+    val chatSessions by viewModel.chatSessions.collectAsStateWithLifecycle()
+    val activeChatId by viewModel.activeChatId.collectAsStateWithLifecycle()
+    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val pendingChatImageUri by viewModel.pendingChatImageUri.collectAsStateWithLifecycle()
+    val isAttachingImage by viewModel.isAttachingImage.collectAsStateWithLifecycle()
+    val isGeneratingChatReply by viewModel.isGeneratingChatReply.collectAsStateWithLifecycle()
+    val streamingChatReply by viewModel.streamingChatReply.collectAsStateWithLifecycle()
+    val isChatMicListening by viewModel.isChatMicListening.collectAsStateWithLifecycle()
+    val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
 
     val continuousListeningActive by viewModel.continuousListeningActive.collectAsStateWithLifecycle()
     val floatingPanelVisible by viewModel.floatingPanelVisible.collectAsStateWithLifecycle()
@@ -176,22 +200,37 @@ fun BhavnaHomeScreen(
     val activeTheme = uiState.profile.resolvedOrbTheme
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
-    var showTextComposer by remember { mutableStateOf(false) }
-    var draftPrompt by remember { mutableStateOf("") }
+    var autoFocusChatKeyboard by remember { mutableStateOf(false) }
 
     var permissionSnapshot by remember { mutableStateOf(readPermissionSnapshot(context)) }
     var consentTarget by remember { mutableStateOf<PermissionRequestTarget?>(null) }
     var pendingAction by remember { mutableStateOf(PendingPermissionAction.NONE) }
+    var pendingFeatureField by remember { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
+    LaunchedEffect(pendingVmPermission) {
+        if (pendingVmPermission != null) {
+            permissionSnapshot = readPermissionSnapshot(context)
+            consentTarget = pendingVmPermission
+            viewModel.dismissPermissionPrompt()
+        }
+    }
+
     fun completePendingActionIfReady(updated: PermissionSnapshot) {
         when (pendingAction) {
-            PendingPermissionAction.START_SINGLE_VOICE -> {
+            PendingPermissionAction.START_ORB_VOICE -> {
                 if (updated.micGranted) {
                     consentTarget = null
                     pendingAction = PendingPermissionAction.NONE
                     viewModel.startVoiceCapture()
+                }
+            }
+            PendingPermissionAction.START_CHAT_VOICE -> {
+                if (updated.micGranted) {
+                    consentTarget = null
+                    pendingAction = PendingPermissionAction.NONE
+                    viewModel.startChatVoiceInput(context)
                 }
             }
             PendingPermissionAction.ENABLE_CONTINUOUS_SERVICE -> {
@@ -202,10 +241,32 @@ fun BhavnaHomeScreen(
                 }
             }
             PendingPermissionAction.ENABLE_FLOATING_PANEL -> {
-                if (updated.allGranted) {
+                if (updated.overlayGranted) {
                     consentTarget = null
                     pendingAction = PendingPermissionAction.NONE
                     viewModel.setFloatingPanelEnabled(context, true)
+                }
+            }
+            PendingPermissionAction.ENABLE_ACCESSIBILITY_FEATURE -> {
+                if (updated.accessibilityGranted) {
+                    val field = pendingFeatureField
+                    consentTarget = null
+                    pendingAction = PendingPermissionAction.NONE
+                    pendingFeatureField = null
+                    if (field != null) {
+                        viewModel.toggleFeature(field, true)
+                    }
+                }
+            }
+            PendingPermissionAction.ENABLE_NOTIFICATION_FEATURE -> {
+                if (updated.notificationAccessGranted) {
+                    val field = pendingFeatureField
+                    consentTarget = null
+                    pendingAction = PendingPermissionAction.NONE
+                    pendingFeatureField = null
+                    if (field != null) {
+                        viewModel.toggleFeature(field, true)
+                    }
                 }
             }
             PendingPermissionAction.NONE -> Unit
@@ -240,13 +301,16 @@ fun BhavnaHomeScreen(
         if (granted) {
             completePendingActionIfReady(updated)
         } else {
-            if (pendingAction == PendingPermissionAction.START_SINGLE_VOICE) {
+            if (pendingAction == PendingPermissionAction.START_ORB_VOICE) {
                 consentTarget = null
                 pendingAction = PendingPermissionAction.NONE
-                showTextComposer = true
+                autoFocusChatKeyboard = true
+                viewModel.openChat()
+            } else {
+                pendingAction = PendingPermissionAction.NONE
             }
             scope.launch {
-                snackbarHostState.showSnackbar("Microphone permission was not granted. You can type or allow later.")
+                snackbarHostState.showSnackbar("Microphone permission was not granted. You can type in chat or allow later.")
             }
         }
     }
@@ -265,18 +329,12 @@ fun BhavnaHomeScreen(
         }
     }
 
-    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+    val settingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         val updated = readPermissionSnapshot(context)
         permissionSnapshot = updated
-        if (updated.overlayGranted) {
-            completePendingActionIfReady(updated)
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar("Overlay permission is required for the floating panel.")
-            }
-        }
+        completePendingActionIfReady(updated)
     }
 
     fun requestSingleVoiceOrConsent() {
@@ -285,7 +343,18 @@ fun BhavnaHomeScreen(
         if (snapshot.micGranted) {
             viewModel.startVoiceCapture()
         } else {
-            pendingAction = PendingPermissionAction.START_SINGLE_VOICE
+            pendingAction = PendingPermissionAction.START_ORB_VOICE
+            consentTarget = PermissionRequestTarget.MICROPHONE
+        }
+    }
+
+    fun requestChatVoiceOrConsent() {
+        val snapshot = readPermissionSnapshot(context)
+        permissionSnapshot = snapshot
+        if (snapshot.micGranted) {
+            viewModel.startChatVoiceInput(context)
+        } else {
+            pendingAction = PendingPermissionAction.START_CHAT_VOICE
             consentTarget = PermissionRequestTarget.MICROPHONE
         }
     }
@@ -316,16 +385,43 @@ fun BhavnaHomeScreen(
         }
         val snapshot = readPermissionSnapshot(context)
         permissionSnapshot = snapshot
-        when {
-            snapshot.allGranted -> viewModel.setFloatingPanelEnabled(context, true)
-            snapshot.allRequiredForServiceGranted && !snapshot.overlayGranted -> {
-                pendingAction = PendingPermissionAction.ENABLE_FLOATING_PANEL
-                consentTarget = PermissionRequestTarget.FLOATING_OVERLAY
-            }
-            else -> {
-                pendingAction = PendingPermissionAction.ENABLE_FLOATING_PANEL
-                consentTarget = PermissionRequestTarget.ALL_ASSISTANT_PERMISSIONS
-            }
+        if (snapshot.overlayGranted) {
+            viewModel.setFloatingPanelEnabled(context, true)
+        } else {
+            pendingAction = PendingPermissionAction.ENABLE_FLOATING_PANEL
+            consentTarget = PermissionRequestTarget.FLOATING_OVERLAY
+        }
+    }
+
+    fun handleAccessibilityFeatureToggle(fieldName: String, enabled: Boolean) {
+        if (!enabled) {
+            viewModel.toggleFeature(fieldName, false)
+            return
+        }
+        val snapshot = readPermissionSnapshot(context)
+        permissionSnapshot = snapshot
+        if (snapshot.accessibilityGranted) {
+            viewModel.toggleFeature(fieldName, true)
+        } else {
+            pendingFeatureField = fieldName
+            pendingAction = PendingPermissionAction.ENABLE_ACCESSIBILITY_FEATURE
+            consentTarget = PermissionRequestTarget.ACCESSIBILITY_SCREEN_CONTROL
+        }
+    }
+
+    fun handleNotificationFeatureToggle(fieldName: String, enabled: Boolean) {
+        if (!enabled) {
+            viewModel.toggleFeature(fieldName, false)
+            return
+        }
+        val snapshot = readPermissionSnapshot(context)
+        permissionSnapshot = snapshot
+        if (snapshot.notificationAccessGranted) {
+            viewModel.toggleFeature(fieldName, true)
+        } else {
+            pendingFeatureField = fieldName
+            pendingAction = PendingPermissionAction.ENABLE_NOTIFICATION_FEATURE
+            consentTarget = PermissionRequestTarget.NOTIFICATION_ACCESS
         }
     }
 
@@ -348,289 +444,410 @@ fun BhavnaHomeScreen(
                 )
                 .padding(innerPadding)
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                val orbDimension = if (maxHeight < 640.dp) 186.dp else 228.dp
-
-                Column(
+            if (isChatOpen) {
+                BhavnaChatScreen(
+                    activeTheme = activeTheme,
+                    selectedLanguage = uiState.profile.resolvedLanguage,
+                    sessions = chatSessions,
+                    activeChatId = activeChatId,
+                    messages = chatMessages,
+                    pendingImageUri = pendingChatImageUri,
+                    isAttachingImage = isAttachingImage,
+                    isGeneratingReply = isGeneratingChatReply,
+                    streamingReply = streamingChatReply,
+                    isChatMicListening = isChatMicListening,
+                    isSpeaking = isSpeaking,
+                    partialTranscript = partialTranscript,
+                    autoFocusKeyboard = autoFocusChatKeyboard,
+                    onCloseChat = {
+                        autoFocusChatKeyboard = false
+                        viewModel.closeChat()
+                    },
+                    onNewChat = { viewModel.startNewChat() },
+                    onSelectChat = { viewModel.selectChatSession(it) },
+                    onDeleteChat = { viewModel.deleteChatSession(context, it) },
+                    onAttachImageUri = { viewModel.attachChatImage(context, it) },
+                    onClearPendingImage = { viewModel.clearPendingChatImage(context) },
+                    onSendMessage = { viewModel.sendChatMessage(context, it) },
+                    onRegenerateLast = { viewModel.regenerateLastChatReply(context) },
+                    onSpeakText = { viewModel.speakMessageText(it) },
+                    onToggleChatMic = { requestChatVoiceOrConsent() },
+                    onCopiedNotice = { msg ->
+                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                    }
+                )
+            } else {
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 600.dp)
-                        .align(Alignment.Center)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    // Top Bar: Avatar | "Bhavna" Pill | 3-Dot Overflow
+                    val orbDimension = if (maxHeight < 640.dp) 186.dp else 228.dp
+
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 600.dp)
+                            .align(Alignment.Center)
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
+                        // Top Bar: Avatar | "Bhavna" Pill | 3-Dot Overflow
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(GlassCardFill)
-                                    .border(1.2.dp, GlassBorder, CircleShape)
-                                    .clickable { showProfileSheet = true }
-                                    .testTag("profile_avatar_button"),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val avatar = uiState.profile.avatarUri
-                                if (!avatar.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = avatar,
-                                        contentDescription = "Open Profile and Memory",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = "Open Profile and Memory",
-                                        tint = TextPrimary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = CircleShape,
-                                color = GlassCardFill,
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .border(1.dp, GlassBorder, CircleShape)
-                                    .clickable { showProfileSheet = true }
-                                    .testTag("bhavna_title_pill")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Bhavna",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = TextPrimary
-                                    )
-                                    if (uiState.profile.heyBhavnaEnabled || continuousListeningActive) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(activeTheme.primaryGlow)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(contentAlignment = Alignment.TopEnd) {
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .background(GlassCardFill)
                                         .border(1.2.dp, GlassBorder, CircleShape)
-                                        .clickable { showOverflowMenu = !showOverflowMenu }
-                                        .testTag("menu_button"),
+                                        .clickable { showProfileSheet = true }
+                                        .testTag("profile_avatar_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Assistant settings menu",
-                                        tint = TextPrimary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                    val avatar = uiState.profile.avatarUri
+                                    if (!avatar.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = avatar,
+                                            contentDescription = "Open Profile and Memory",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = "Open Profile and Memory",
+                                            tint = TextPrimary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = (-3).dp, y = 3.dp)
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(activeTheme.accent)
-                                        .border(1.5.dp, bgTop, CircleShape)
-                                )
-                            }
-                        }
 
-                        // Compact Language + Active Background Service Strip
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0x66121B17),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .border(1.dp, GlassBorder, CircleShape)
-                                    .clip(CircleShape)
-                                    .clickable { showOverflowMenu = true }
-                                    .testTag("active_language_chip")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Language,
-                                        contentDescription = "Selected language",
-                                        tint = activeTheme.primaryGlow,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = uiState.profile.resolvedLanguage.nativeLabel,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = TextPrimary
-                                    )
-                                }
-                            }
-
-                            if (continuousListeningActive || floatingPanelVisible) {
-                                Spacer(modifier = Modifier.width(8.dp))
                                 Surface(
                                     shape = CircleShape,
-                                    color = activeTheme.accent.copy(alpha = 0.16f),
+                                    color = GlassCardFill,
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 48.dp)
-                                        .border(1.dp, activeTheme.primaryGlow.copy(alpha = 0.5f), CircleShape)
+                                        .border(1.dp, GlassBorder, CircleShape)
+                                        .clickable { showProfileSheet = true }
+                                        .testTag("bhavna_title_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Bhavna",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = TextPrimary
+                                        )
+                                        if (uiState.profile.heyBhavnaEnabled ||
+                                            continuousListeningActive ||
+                                            continuousOrbActive
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(activeTheme.primaryGlow)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(GlassCardFill)
+                                            .border(1.2.dp, GlassBorder, CircleShape)
+                                            .clickable {
+                                                permissionSnapshot = readPermissionSnapshot(context)
+                                                showOverflowMenu = !showOverflowMenu
+                                            }
+                                            .testTag("menu_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Assistant settings menu",
+                                            tint = TextPrimary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = (-3).dp, y = 3.dp)
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(activeTheme.accent)
+                                            .border(1.5.dp, bgTop, CircleShape)
+                                    )
+                                }
+                            }
+
+                            // Compact Language + Quick Chat + Active Background Service Strip
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0x66121B17),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .border(1.dp, GlassBorder, CircleShape)
                                         .clip(CircleShape)
-                                        .clickable { viewModel.stopForegroundAssistant(context) }
-                                        .testTag("stop_foreground_service_chip")
+                                        .clickable {
+                                            permissionSnapshot = readPermissionSnapshot(context)
+                                            showOverflowMenu = true
+                                        }
+                                        .testTag("active_language_chip")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        val modeText = when {
-                                            continuousListeningActive && floatingPanelVisible -> "Live + Panel"
-                                            continuousListeningActive -> "Live Mic"
-                                            else -> "Panel On"
-                                        }
-                                        Text(
-                                            text = "$modeText • Stop",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = activeTheme.primaryGlow
-                                        )
                                         Icon(
-                                            imageVector = Icons.Rounded.Stop,
-                                            contentDescription = "Stop background assistant",
+                                            imageVector = Icons.Outlined.Language,
+                                            contentDescription = "Selected language",
                                             tint = activeTheme.primaryGlow,
                                             modifier = Modifier.size(15.dp)
                                         )
+                                        Text(
+                                            text = uiState.profile.resolvedLanguage.nativeLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0x66121B17),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .border(1.dp, GlassBorder, CircleShape)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            autoFocusChatKeyboard = false
+                                            viewModel.openChat()
+                                        }
+                                        .testTag("open_chat_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                                            contentDescription = "Open full chat",
+                                            tint = activeTheme.primaryGlow,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Chat",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+
+                                if (continuousListeningActive || floatingPanelVisible) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = activeTheme.accent.copy(alpha = 0.16f),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .border(1.dp, activeTheme.primaryGlow.copy(alpha = 0.5f), CircleShape)
+                                            .clip(CircleShape)
+                                            .clickable { viewModel.stopForegroundAssistant(context) }
+                                            .testTag("stop_foreground_service_chip")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val modeText = when {
+                                                continuousListeningActive && floatingPanelVisible -> "Live + Icon"
+                                                continuousListeningActive -> "Live Mic"
+                                                else -> "Icon On"
+                                            }
+                                            Text(
+                                                text = "$modeText • Stop",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = activeTheme.primaryGlow
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.Stop,
+                                                contentDescription = "Stop background assistant",
+                                                tint = activeTheme.primaryGlow,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Centerpiece Orb + Optional Live Transcript/Reply Caption
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        BhavnaOrb(
-                            theme = activeTheme,
-                            assistantState = effectiveAssistantState,
-                            audioLevel = effectiveAudioLevel,
-                            orbSize = orbDimension,
-                            onClick = {
-                                if (continuousListeningActive) {
-                                    viewModel.stopForegroundAssistant(context)
-                                } else {
-                                    requestSingleVoiceOrConsent()
-                                }
-                            }
-                        )
-
-                        val captionContent: String? = when (val st = effectiveAssistantState) {
-                            is AssistantState.Listening -> effectivePartialTranscript.takeIf { it.isNotBlank() }
-                            is AssistantState.Thinking -> "Thinking..."
-                            is AssistantState.Streaming -> st.partialText
-                            is AssistantState.Speaking -> st.text
-                            is AssistantState.Error -> st.message
-                            AssistantState.Idle -> effectiveLastTurn?.assistantReply
-                        }
-
-                        val syncErrorMsg = (uiState.syncState as? SyncState.Error)?.message
-
-                        AnimatedVisibility(
-                            visible = !captionContent.isNullOrBlank() || !syncErrorMsg.isNullOrBlank(),
-                            enter = fadeIn(),
-                            exit = fadeOut()
+                        // Centerpiece Orb + Live Transcript / Reply / Pinned App Check Button
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            val isError = effectiveAssistantState is AssistantState.Error || !syncErrorMsg.isNullOrBlank()
-                            val displayMessage = syncErrorMsg ?: captionContent.orEmpty()
-                            val appCheckDebugToken = remember(isError, displayMessage) {
-                                if (isError && displayMessage.contains("App Check", ignoreCase = true)) {
-                                    getAppCheckDebugToken(context)
-                                } else {
-                                    null
+                            BhavnaOrb(
+                                theme = activeTheme,
+                                assistantState = effectiveAssistantState,
+                                audioLevel = effectiveAudioLevel,
+                                orbSize = orbDimension,
+                                onClick = {
+                                    if (continuousListeningActive) {
+                                        viewModel.stopForegroundAssistant(context)
+                                    } else {
+                                        requestSingleVoiceOrConsent()
+                                    }
                                 }
+                            )
+
+                            val captionContent: String? = when (val st = effectiveAssistantState) {
+                                is AssistantState.Listening -> effectivePartialTranscript.takeIf { it.isNotBlank() }
+                                is AssistantState.Thinking -> "Thinking..."
+                                is AssistantState.Streaming -> st.partialText
+                                is AssistantState.Speaking -> st.text
+                                is AssistantState.Error -> st.message
+                                AssistantState.Idle -> effectiveLastTurn?.assistantReply
                             }
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (isError) DangerRed.copy(alpha = 0.14f)
-                                else Color(0x88121B17),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp)
-                                    .heightIn(max = if (appCheckDebugToken != null) 210.dp else 150.dp)
-                                    .border(
-                                        1.dp,
-                                        if (isError) DangerRed.copy(alpha = 0.45f) else GlassBorder,
-                                        RoundedCornerShape(18.dp)
-                                    )
+
+                            val syncErrorMsg = (uiState.syncState as? SyncState.Error)?.message
+
+                            AnimatedVisibility(
+                                visible = !captionContent.isNullOrBlank() || !syncErrorMsg.isNullOrBlank(),
+                                enter = fadeIn(),
+                                exit = fadeOut()
                             ) {
-                                Row(
+                                val isError = effectiveAssistantState is AssistantState.Error || !syncErrorMsg.isNullOrBlank()
+                                val displayMessage = syncErrorMsg ?: captionContent.orEmpty()
+                                val appCheckDebugToken = remember(isError, displayMessage) {
+                                    if (isError && displayMessage.contains("App Check", ignoreCase = true)) {
+                                        getAppCheckDebugToken(context)
+                                    } else {
+                                        null
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isError) DangerRed.copy(alpha = 0.14f)
+                                    else Color(0x88121B17),
                                     modifier = Modifier
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.Top
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp)
+                                        .heightIn(max = if (appCheckDebugToken != null) 260.dp else 160.dp)
+                                        .border(
+                                            1.dp,
+                                            if (isError) DangerRed.copy(alpha = 0.45f) else GlassBorder,
+                                            RoundedCornerShape(18.dp)
+                                        )
                                 ) {
                                     Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .verticalScroll(rememberScrollState()),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        effectiveLastTurn?.let { turn ->
-                                            if (effectiveAssistantState is AssistantState.Idle) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .fillMaxWidth(),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .verticalScroll(rememberScrollState()),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                effectiveLastTurn?.let { turn ->
+                                                    if (effectiveAssistantState is AssistantState.Idle && !isError) {
+                                                        Text(
+                                                            text = "You: ${turn.userPrompt}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextMuted
+                                                        )
+                                                    }
+                                                }
                                                 Text(
-                                                    text = "You: ${turn.userPrompt}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = TextMuted
+                                                    text = displayMessage,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isError) DangerRed else TextPrimary
+                                                )
+                                                if (appCheckDebugToken != null) {
+                                                    Text(
+                                                        text = "Register in Firebase Console -> App Check -> ${context.packageName}:\n$appCheckDebugToken",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextSecondary
+                                                    )
+                                                }
+                                                if (effectiveAssistantState is AssistantState.Idle &&
+                                                    !isError &&
+                                                    effectiveLastTurn != null
+                                                ) {
+                                                    val extras = buildList {
+                                                        if (effectiveLastTurn.deviceActionNote.isNotBlank()) {
+                                                            add(effectiveLastTurn.deviceActionNote)
+                                                        }
+                                                        if (effectiveLastTurn.savedMemories.isNotEmpty()) {
+                                                            add("Saved ${effectiveLastTurn.savedMemories.size} memory")
+                                                        }
+                                                        if (effectiveLastTurn.addedReminders.isNotEmpty()) {
+                                                            add("Added ${effectiveLastTurn.addedReminders.size} reminder")
+                                                        }
+                                                    }
+                                                    if (extras.isNotEmpty()) {
+                                                        Text(
+                                                            text = extras.joinToString(" • "),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = activeTheme.primaryGlow
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            IconButton(
+                                                onClick = { viewModel.clearLastTurn() },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Clear caption",
+                                                    tint = TextSecondary,
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
-                                        Text(
-                                            text = displayMessage,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isError) DangerRed else TextPrimary
-                                        )
+
                                         if (appCheckDebugToken != null) {
-                                            Text(
-                                                text = "Register this App Check debug token in Firebase Console -> App Check -> ${context.packageName} -> Manage debug tokens:\n$appCheckDebugToken",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextSecondary
-                                            )
                                             OutlinedButton(
                                                 onClick = {
                                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -642,7 +859,7 @@ fun BhavnaHomeScreen(
                                                     }
                                                 },
                                                 modifier = Modifier
-                                                    .padding(top = 4.dp)
+                                                    .fillMaxWidth()
                                                     .testTag("copy_appcheck_debug_token_button")
                                             ) {
                                                 Icon(
@@ -654,222 +871,133 @@ fun BhavnaHomeScreen(
                                                 Text("Copy debug token")
                                             }
                                         }
-                                        if (effectiveAssistantState is AssistantState.Idle && effectiveLastTurn != null) {
-                                            val extras = buildList {
-                                                if (effectiveLastTurn.savedMemories.isNotEmpty()) {
-                                                    add("Saved ${effectiveLastTurn.savedMemories.size} memory")
-                                                }
-                                                if (effectiveLastTurn.addedReminders.isNotEmpty()) {
-                                                    add("Added ${effectiveLastTurn.addedReminders.size} reminder")
-                                                }
-                                            }
-                                            if (extras.isNotEmpty()) {
-                                                Text(
-                                                    text = extras.joinToString(" • "),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = activeTheme.primaryGlow
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    IconButton(
-                                        onClick = { viewModel.clearLastTurn() },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Clear caption",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Bottom Control Dock
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        AnimatedVisibility(visible = showTextComposer) {
-                            Surface(
-                                shape = RoundedCornerShape(24.dp),
-                                color = Color(0xCC16201C),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    BasicTextField(
-                                        value = draftPrompt,
-                                        onValueChange = { draftPrompt = it },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                            color = TextPrimary
-                                        ),
-                                        cursorBrush = SolidColor(activeTheme.accent),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                        keyboardActions = KeyboardActions(
-                                            onSend = {
-                                                if (draftPrompt.isNotBlank()) {
-                                                    viewModel.sendPrompt(draftPrompt)
-                                                    draftPrompt = ""
-                                                }
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(vertical = 8.dp)
-                                            .testTag("prompt_text_input"),
-                                        decorationBox = { innerTextField ->
-                                            if (draftPrompt.isEmpty()) {
-                                                Text(
-                                                    text = "Ask Bhavna in ${uiState.profile.resolvedLanguage.displayName}...",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = TextMuted
-                                                )
-                                            }
-                                            innerTextField()
-                                        }
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            if (draftPrompt.isNotBlank()) {
-                                                viewModel.sendPrompt(draftPrompt)
-                                                draftPrompt = ""
-                                            }
-                                        },
-                                        enabled = draftPrompt.isNotBlank() &&
-                                            effectiveAssistantState !is AssistantState.Thinking,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("send_prompt_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                                            contentDescription = "Send message",
-                                            tint = if (draftPrompt.isNotBlank()) activeTheme.primaryGlow else TextMuted
-                                        )
                                     }
                                 }
                             }
                         }
 
-                        val statusLabel = when {
-                            continuousListeningActive && effectiveAssistantState is AssistantState.Idle ->
-                                "Continuous listening active (${uiState.profile.resolvedLanguage.nativeLabel})"
-                            effectiveAssistantState is AssistantState.Idle ->
-                                "Tap the mic to start"
-                            effectiveAssistantState is AssistantState.Listening ->
-                                if (continuousListeningActive) "Listening continuously..." else "Listening..."
-                            effectiveAssistantState is AssistantState.Thinking ->
-                                "Bhavna is thinking..."
-                            effectiveAssistantState is AssistantState.Streaming ->
-                                "Replying..."
-                            effectiveAssistantState is AssistantState.Speaking ->
-                                "Speaking..."
-                            else -> "Tap the mic to retry"
-                        }
-
-                        BhavnaWaveformPromptRow(
-                            theme = activeTheme,
-                            statusText = statusLabel,
-                            assistantState = effectiveAssistantState,
-                            audioLevel = effectiveAudioLevel,
-                            modifier = Modifier.testTag("mic_status_label")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                        // Bottom Voice Control Dock
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            IconButton(
-                                onClick = { showTextComposer = !showTextComposer },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (showTextComposer) activeTheme.accent.copy(alpha = 0.22f)
-                                        else GlassCardFill
-                                    )
-                                    .border(1.dp, GlassBorder, CircleShape)
-                                    .testTag("keyboard_toggle_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Keyboard,
-                                    contentDescription = "Type message to Bhavna",
-                                    tint = if (showTextComposer) activeTheme.primaryGlow else TextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            val micActive = effectiveAssistantState is AssistantState.Listening ||
-                                effectiveAssistantState is AssistantState.Speaking ||
-                                continuousListeningActive
-                            Box(
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (micActive) activeTheme.accent
-                                        else Color(0xFF1D2622)
-                                    )
-                                    .border(
-                                        width = if (micActive) 2.dp else 1.2.dp,
-                                        color = if (micActive) activeTheme.primaryGlow else GlassBorder,
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        if (micActive) {
-                                            viewModel.stopListeningOrSpeaking(context)
-                                        } else {
-                                            requestSingleVoiceOrConsent()
-                                        }
+                            val statusLabel = when {
+                                continuousListeningActive && effectiveAssistantState is AssistantState.Idle ->
+                                    "Continuous background listening (${uiState.profile.resolvedLanguage.nativeLabel})"
+                                effectiveAssistantState is AssistantState.Listening ->
+                                    if (continuousOrbActive || continuousListeningActive) {
+                                        "Listening • speak anytime..."
+                                    } else {
+                                        "Listening..."
                                     }
-                                    .testTag("mic_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val micIcon = when {
-                                    effectiveAssistantState is AssistantState.Speaking -> Icons.Rounded.Stop
-                                    effectiveAssistantState is AssistantState.Listening || continuousListeningActive -> Icons.Rounded.Mic
-                                    else -> Icons.Rounded.MicOff
-                                }
-                                Icon(
-                                    imageVector = micIcon,
-                                    contentDescription = if (micActive) "Stop" else "Tap the mic to start",
-                                    tint = if (micActive) Color(0xFF04140E) else TextSecondary,
-                                    modifier = Modifier.size(28.dp)
-                                )
+                                effectiveAssistantState is AssistantState.Thinking ->
+                                    "Bhavna is thinking..."
+                                effectiveAssistantState is AssistantState.Streaming ->
+                                    "Replying..."
+                                effectiveAssistantState is AssistantState.Speaking ->
+                                    "Speaking (tap orb to interrupt)"
+                                continuousOrbActive ->
+                                    "Ready for follow-up..."
+                                effectiveAssistantState is AssistantState.Error ->
+                                    "Tap the mic to retry"
+                                else -> "Tap the mic to talk or keyboard to chat"
                             }
 
-                            IconButton(
-                                onClick = { viewModel.toggleTtsMuted(context) },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(GlassCardFill)
-                                    .border(1.dp, GlassBorder, CircleShape)
-                                    .testTag("tts_toggle_button")
+                            BhavnaWaveformPromptRow(
+                                theme = activeTheme,
+                                statusText = statusLabel,
+                                assistantState = effectiveAssistantState,
+                                audioLevel = effectiveAudioLevel,
+                                modifier = Modifier.testTag("mic_status_label")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (uiState.ttsMuted) Icons.AutoMirrored.Rounded.VolumeOff
-                                    else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = if (uiState.ttsMuted) "Unmute Bhavna voice" else "Mute Bhavna voice",
-                                    tint = if (uiState.ttsMuted) TextMuted else activeTheme.primaryGlow,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                IconButton(
+                                    onClick = {
+                                        autoFocusChatKeyboard = true
+                                        viewModel.openChat()
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(GlassCardFill)
+                                        .border(1.dp, GlassBorder, CircleShape)
+                                        .testTag("keyboard_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Keyboard,
+                                        contentDescription = "Open full Gemini-style chat",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                val micActive = continuousOrbActive ||
+                                    effectiveAssistantState is AssistantState.Listening ||
+                                    effectiveAssistantState is AssistantState.Speaking ||
+                                    continuousListeningActive
+                                Box(
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (micActive) activeTheme.accent
+                                            else Color(0xFF1D2622)
+                                        )
+                                        .border(
+                                            width = if (micActive) 2.dp else 1.2.dp,
+                                            color = if (micActive) activeTheme.primaryGlow else GlassBorder,
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            if (micActive) {
+                                                viewModel.stopListeningOrSpeaking(context)
+                                            } else {
+                                                requestSingleVoiceOrConsent()
+                                            }
+                                        }
+                                        .testTag("mic_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val micIcon = when {
+                                        effectiveAssistantState is AssistantState.Speaking -> Icons.Rounded.Stop
+                                        effectiveAssistantState is AssistantState.Listening ||
+                                            continuousOrbActive ||
+                                            continuousListeningActive -> Icons.Rounded.Mic
+                                        else -> Icons.Rounded.MicOff
+                                    }
+                                    Icon(
+                                        imageVector = micIcon,
+                                        contentDescription = if (micActive) "Stop voice conversation" else "Start continuous voice conversation",
+                                        tint = if (micActive) Color(0xFF04140E) else TextSecondary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { viewModel.toggleTtsMuted(context) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(GlassCardFill)
+                                        .border(1.dp, GlassBorder, CircleShape)
+                                        .testTag("tts_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (uiState.ttsMuted) Icons.AutoMirrored.Rounded.VolumeOff
+                                        else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = if (uiState.ttsMuted) "Unmute Bhavna voice" else "Mute Bhavna voice",
+                                        tint = if (uiState.ttsMuted) TextMuted else activeTheme.primaryGlow,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -882,6 +1010,9 @@ fun BhavnaHomeScreen(
                     activeTheme = activeTheme,
                     continuousListeningActive = continuousListeningActive,
                     floatingPanelVisible = floatingPanelVisible,
+                    accessibilityGranted = permissionSnapshot.accessibilityGranted,
+                    notificationAccessGranted = permissionSnapshot.notificationAccessGranted,
+                    batteryUnrestricted = permissionSnapshot.batteryOptimizationIgnored,
                     onSelectOrbColor = { themeOption ->
                         viewModel.selectOrbColor(themeOption)
                     },
@@ -898,6 +1029,17 @@ fun BhavnaHomeScreen(
                         permissionSnapshot = readPermissionSnapshot(context)
                         pendingAction = PendingPermissionAction.NONE
                         consentTarget = PermissionRequestTarget.ALL_ASSISTANT_PERMISSIONS
+                    },
+                    onOpenBatterySettings = {
+                        permissionSnapshot = readPermissionSnapshot(context)
+                        pendingAction = PendingPermissionAction.NONE
+                        consentTarget = PermissionRequestTarget.BATTERY_OPTIMIZATION
+                    },
+                    onToggleAccessibilityFeature = { fieldName, enabled ->
+                        handleAccessibilityFeatureToggle(fieldName, enabled)
+                    },
+                    onToggleNotificationFeature = { fieldName, enabled ->
+                        handleNotificationFeatureToggle(fieldName, enabled)
                     },
                     onToggleFeature = { fieldName, enabled ->
                         viewModel.toggleFeature(fieldName, enabled)
@@ -966,11 +1108,28 @@ fun BhavnaHomeScreen(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                             Uri.parse("package:${context.packageName}")
                         )
-                        overlayPermissionLauncher.launch(intent)
+                        settingsLauncher.launch(intent)
+                    },
+                    onRequestAccessibilitySettings = {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        settingsLauncher.launch(intent)
+                    },
+                    onRequestNotificationAccessSettings = {
+                        val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                            Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                        } else {
+                            "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
+                        }
+                        settingsLauncher.launch(Intent(action))
+                    },
+                    onRequestBatteryOptimization = {
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        settingsLauncher.launch(intent)
                     },
                     onDismiss = {
                         consentTarget = null
                         pendingAction = PendingPermissionAction.NONE
+                        pendingFeatureField = null
                     }
                 )
             }

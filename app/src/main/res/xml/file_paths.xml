@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="bhavna_camera_cache"
+        path="camera_photos/" />
+    <files-path
+        name="bhavna_chat_images"
+        path="chat_images/" />
+</paths>

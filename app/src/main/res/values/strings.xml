@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Bhavna</string>
+    <string name="accessibility_service_description">Allows Bhavna to perform user-requested taps, scrolling, navigation, and screen reading (always protecting banking and payment apps).</string>
+    <string name="notification_listener_label">Bhavna Notification &amp; Call Assistant</string>
 </resources>

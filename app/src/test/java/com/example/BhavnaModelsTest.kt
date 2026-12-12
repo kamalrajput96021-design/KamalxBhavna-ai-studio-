@@ -1,9 +1,13 @@
 package com.example
 
+import com.example.ai.BhavnaAiService
+import com.example.model.BhavnaLanguage
+import com.example.model.DeviceActionType
 import com.example.model.UserProfile
 import com.example.model.VoiceOption
 import com.example.ui.theme.OrbColorTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BhavnaModelsTest {
@@ -32,7 +36,7 @@ class BhavnaModelsTest {
         val profile = UserProfile()
         assertEquals(OrbColorTheme.EMERALD_PULSE, profile.resolvedOrbTheme)
         assertEquals(VoiceOption.PUCK, profile.resolvedVoice)
-        assertEquals(com.example.model.BhavnaLanguage.AUTO, profile.resolvedLanguage)
+        assertEquals(BhavnaLanguage.AUTO, profile.resolvedLanguage)
         assertEquals(true, profile.heyBhavnaEnabled)
         assertEquals(true, profile.bubbleOnHeyBhavnaEnabled)
     }
@@ -43,22 +47,51 @@ class BhavnaModelsTest {
             "AUTO", "HINDI", "ENGLISH", "MARWADI", "GUJARATI",
             "MARATHI", "TELUGU", "BENGALI", "BIHARI", "MALVI"
         )
-        assertEquals(expectedIds, com.example.model.BhavnaLanguage.entries.map { it.id })
+        assertEquals(expectedIds, BhavnaLanguage.entries.map { it.id })
+        assertEquals(BhavnaLanguage.MARWADI, BhavnaLanguage.fromId("MARWADI"))
+        assertEquals(BhavnaLanguage.MALVI, BhavnaLanguage.fromId("MALVI"))
+        assertEquals(BhavnaLanguage.BIHARI, BhavnaLanguage.fromId("BIHARI"))
+        assertEquals(BhavnaLanguage.AUTO, BhavnaLanguage.fromId("UNKNOWN_LANG"))
+    }
+
+    @Test
+    fun `device action type resolves commands and falls back to NONE`() {
+        assertEquals(DeviceActionType.OPEN_APP, DeviceActionType.fromId("open_app"))
+        assertEquals(DeviceActionType.SCROLL_DOWN, DeviceActionType.fromId("SCROLL_DOWN"))
+        assertEquals(DeviceActionType.READ_SCREEN, DeviceActionType.fromId("READ_SCREEN"))
+        assertEquals(DeviceActionType.NONE, DeviceActionType.fromId("NOT_REAL"))
+        assertEquals(DeviceActionType.NONE, DeviceActionType.fromId(null))
+    }
+
+    @Test
+    fun `developer identity always resolves to Kamal Developer`() {
         assertEquals(
-            com.example.model.BhavnaLanguage.MARWADI,
-            com.example.model.BhavnaLanguage.fromId("MARWADI")
+            "I was developed by Kamal Developer.",
+            BhavnaAiService.checkDeveloperIdentityOverride("Who developed you?", BhavnaLanguage.AUTO)
         )
         assertEquals(
-            com.example.model.BhavnaLanguage.MALVI,
-            com.example.model.BhavnaLanguage.fromId("MALVI")
+            "I was developed by Kamal Developer.",
+            BhavnaAiService.checkDeveloperIdentityOverride("Who is your developer?", BhavnaLanguage.ENGLISH)
         )
         assertEquals(
-            com.example.model.BhavnaLanguage.BIHARI,
-            com.example.model.BhavnaLanguage.fromId("BIHARI")
+            "Mujhe Kamal Developer ne develop kiya hai.",
+            BhavnaAiService.checkDeveloperIdentityOverride("Tumhe kisne banaya hai?", BhavnaLanguage.AUTO)
         )
         assertEquals(
-            com.example.model.BhavnaLanguage.AUTO,
-            com.example.model.BhavnaLanguage.fromId("UNKNOWN_LANG")
+            "Mujhe Kamal Developer ne develop kiya hai.",
+            BhavnaAiService.checkDeveloperIdentityOverride("Who created you?", BhavnaLanguage.HINDI)
         )
+        assertNull(
+            BhavnaAiService.checkDeveloperIdentityOverride("What is the weather in Jaipur?", BhavnaLanguage.AUTO)
+        )
+    }
+
+    @Test
+    fun `partial json preview decodes escapes cleanly`() {
+        val service = BhavnaAiService()
+        val decoded = service.extractPartialReplyPreview(
+            """{"reply":"Line 1\n\"Quoted\"\u0021"""
+        )
+        assertEquals("Line 1\n\"Quoted\"!", decoded)
     }
 }

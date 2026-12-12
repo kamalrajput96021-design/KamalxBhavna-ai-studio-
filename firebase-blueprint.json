@@ -216,6 +216,92 @@
         }
       },
       "required": ["userId", "title", "steps", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A Gemini-style multi-turn conversation thread.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation title."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Short preview of the latest turn."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when chat was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when chat was last active."
+        }
+      },
+      "required": ["userId", "title", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A single message turn inside a chat session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Parent chat document ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Message author role."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "imageUri": {
+          "type": "string",
+          "description": "Optional local URI reference for attached image thumbnail."
+        },
+        "hasImage": {
+          "type": "boolean",
+          "description": "Whether this message included an attached photo."
+        },
+        "deviceActionNote": {
+          "type": "string",
+          "description": "Optional status note for executed screen or device action."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was sent."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was updated."
+        }
+      },
+      "required": [
+        "userId",
+        "chatId",
+        "role",
+        "text",
+        "hasImage",
+        "deviceActionNote",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -234,6 +320,14 @@
     "/users/{userId}/routines/{routineId}": {
       "schema": { "$ref": "#/entities/RoutineItem" },
       "description": "Automated multi-step routines for the authenticated user."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "Multi-turn AI chat sessions for the authenticated user."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Ordered conversation messages within a chat session."
     }
   }
 }

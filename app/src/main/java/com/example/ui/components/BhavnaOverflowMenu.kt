@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
@@ -73,11 +74,17 @@ fun BhavnaOverflowMenu(
     activeTheme: OrbColorTheme,
     continuousListeningActive: Boolean,
     floatingPanelVisible: Boolean,
+    accessibilityGranted: Boolean,
+    notificationAccessGranted: Boolean,
+    batteryUnrestricted: Boolean,
     onSelectOrbColor: (OrbColorTheme) -> Unit,
     onSelectLanguage: (BhavnaLanguage) -> Unit,
     onToggleContinuousService: (Boolean) -> Unit,
     onToggleFloatingPanel: (Boolean) -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onToggleAccessibilityFeature: (fieldName: String, enabled: Boolean) -> Unit,
+    onToggleNotificationFeature: (fieldName: String, enabled: Boolean) -> Unit,
     onToggleFeature: (fieldName: String, enabled: Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -235,6 +242,44 @@ fun BhavnaOverflowMenu(
                                 )
                             }
 
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onDismiss()
+                                        onOpenBatterySettings()
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 13.dp)
+                                    .testTag("menu_battery_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.BatterySaver,
+                                    contentDescription = "Background battery optimization",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Battery & background",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = if (batteryUnrestricted) "Unrestricted active" else "Tap to prevent background pause",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (batteryUnrestricted) activeTheme.primaryGlow else TextMuted
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = "Open battery setting",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
                             HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
 
                             MenuToggleRow(
@@ -248,9 +293,9 @@ fun BhavnaOverflowMenu(
                             )
 
                             MenuToggleRow(
-                                title = "Floating panel",
-                                subtitle = "Floating bar with Mute, Stop & Open App controls over other apps",
-                                statusNote = if (floatingPanelVisible) "Floating panel visible." else null,
+                                title = "Floating assistant icon",
+                                subtitle = "Circular app-icon overlay (tap to open, long-press for controls)",
+                                statusNote = if (floatingPanelVisible) "Floating icon visible." else null,
                                 checked = floatingPanelVisible,
                                 accent = activeTheme.accent,
                                 testTag = "toggle_floating_panel",
@@ -259,79 +304,99 @@ fun BhavnaOverflowMenu(
 
                             HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
 
-                        MenuToggleRow(
-                            title = "Screen reading",
-                            subtitle = "Bhavna can see what is on your screen",
-                            checked = profile.screenReadingEnabled,
-                            accent = activeTheme.accent,
-                            testTag = "toggle_screen_reading",
-                            onCheckedChange = {
-                                onToggleFeature("screenReadingEnabled", it)
-                            }
-                        )
+                            MenuToggleRow(
+                                title = "Screen reading",
+                                subtitle = "Bhavna reads visible screen content when you ask (Accessibility)",
+                                statusNote = when {
+                                    profile.screenReadingEnabled && accessibilityGranted -> "Accessibility connected."
+                                    profile.screenReadingEnabled -> "Needs Accessibility permission."
+                                    else -> null
+                                },
+                                checked = profile.screenReadingEnabled && accessibilityGranted,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_screen_reading",
+                                onCheckedChange = {
+                                    onToggleAccessibilityFeature("screenReadingEnabled", it)
+                                }
+                            )
 
-                        MenuToggleRow(
-                            title = "Screen control",
-                            subtitle = "Bhavna can tap, type and scroll for you",
-                            checked = profile.screenControlEnabled,
-                            accent = activeTheme.accent,
-                            testTag = "toggle_screen_control",
-                            onCheckedChange = {
-                                onToggleFeature("screenControlEnabled", it)
-                            }
-                        )
+                            MenuToggleRow(
+                                title = "Screen control",
+                                subtitle = "Bhavna can tap, scroll, type, and navigate Back/Home (Accessibility)",
+                                statusNote = when {
+                                    profile.screenControlEnabled && accessibilityGranted -> "Screen control ready."
+                                    profile.screenControlEnabled -> "Needs Accessibility permission."
+                                    else -> null
+                                },
+                                checked = profile.screenControlEnabled && accessibilityGranted,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_screen_control",
+                                onCheckedChange = {
+                                    onToggleAccessibilityFeature("screenControlEnabled", it)
+                                }
+                            )
 
-                        MenuToggleRow(
-                            title = "Hey Bhavna",
-                            subtitle = "Say 'Hey Bhavna' to open Bhavna from anywhere (beta)",
-                            statusNote = if (profile.heyBhavnaEnabled) "Hey Bhavna is on." else null,
-                            checked = profile.heyBhavnaEnabled,
-                            accent = activeTheme.accent,
-                            testTag = "toggle_hey_bhavna",
-                            onCheckedChange = {
-                                onToggleFeature("heyBhavnaEnabled", it)
-                            }
-                        )
+                            MenuToggleRow(
+                                title = "Hey Bhavna",
+                                subtitle = "Say 'Hey Bhavna' to activate while listening",
+                                statusNote = if (profile.heyBhavnaEnabled) "Hey Bhavna is on." else null,
+                                checked = profile.heyBhavnaEnabled,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_hey_bhavna",
+                                onCheckedChange = {
+                                    onToggleFeature("heyBhavnaEnabled", it)
+                                }
+                            )
 
-                        MenuToggleRow(
-                            title = "Bubble on Hey Bhavna",
-                            subtitle = "When you say Hey Bhavna, Bhavna listens in a small bubble and does not open the app.",
-                            checked = profile.bubbleOnHeyBhavnaEnabled,
-                            accent = activeTheme.accent,
-                            testTag = "toggle_bubble_hey_bhavna",
-                            onCheckedChange = {
-                                onToggleFeature("bubbleOnHeyBhavnaEnabled", it)
-                            }
-                        )
+                            MenuToggleRow(
+                                title = "Bubble on Hey Bhavna",
+                                subtitle = "Keep Bhavna compact when answering via floating bubble",
+                                checked = profile.bubbleOnHeyBhavnaEnabled,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_bubble_hey_bhavna",
+                                onCheckedChange = {
+                                    onToggleFeature("bubbleOnHeyBhavnaEnabled", it)
+                                }
+                            )
 
-                        MenuToggleRow(
-                            title = "Call assistant",
-                            subtitle = "Bhavna tells you who is calling and can answer or end calls by voice.",
-                            checked = profile.callAssistantEnabled,
-                            accent = activeTheme.accent,
-                            testTag = "toggle_call_assistant",
-                            onCheckedChange = {
-                                onToggleFeature("callAssistantEnabled", it)
-                            }
-                        )
+                            MenuToggleRow(
+                                title = "Call assistant",
+                                subtitle = "Bhavna announces incoming callers aloud (Notification Access)",
+                                statusNote = when {
+                                    profile.callAssistantEnabled && notificationAccessGranted -> "Call alerts ready."
+                                    profile.callAssistantEnabled -> "Needs Notification Access."
+                                    else -> null
+                                },
+                                checked = profile.callAssistantEnabled && notificationAccessGranted,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_call_assistant",
+                                onCheckedChange = {
+                                    onToggleNotificationFeature("callAssistantEnabled", it)
+                                }
+                            )
 
-                        MenuToggleRow(
-                            title = "Notification access",
-                            subtitle = "Bhavna can read your notifications and control music, only when you ask.",
-                            checked = profile.notificationAccessEnabled,
-                            accent = activeTheme.accent,
-                            testTag = "toggle_notification_access",
-                            onCheckedChange = {
-                                onToggleFeature("notificationAccessEnabled", it)
-                            }
-                        )
+                            MenuToggleRow(
+                                title = "Notification access",
+                                subtitle = "Bhavna reads recent notifications aloud when you ask",
+                                statusNote = when {
+                                    profile.notificationAccessEnabled && notificationAccessGranted -> "Notification access active."
+                                    profile.notificationAccessEnabled -> "Needs Notification Access."
+                                    else -> null
+                                },
+                                checked = profile.notificationAccessEnabled && notificationAccessGranted,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_notification_access",
+                                onCheckedChange = {
+                                    onToggleNotificationFeature("notificationAccessEnabled", it)
+                                }
+                            )
 
-                        Text(
-                            text = "Payment apps like Google Pay and PhonePe are always protected.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                        )
+                            Text(
+                                text = "Payment apps like Google Pay and PhonePe are always protected.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                            )
                         }
                     }
 

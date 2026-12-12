@@ -1,11 +1,14 @@
 package com.example.ui.auth
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import android.widget.Toast
 import java.security.MessageDigest
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,11 +30,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,6 +88,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+private val SHA1_EXTRACT_REGEX = Regex("\\b([0-9A-F]{2}:){19}[0-9A-F]{2}\\b")
 
 @Composable
 fun AuthScreen(
@@ -180,6 +187,9 @@ fun AuthScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (errorMessage != null) {
+                    val extractedSha1 = remember(errorMessage) {
+                        SHA1_EXTRACT_REGEX.find(errorMessage.orEmpty())?.value
+                    }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = DangerRed.copy(alpha = 0.14f),
@@ -187,13 +197,38 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .border(1.dp, DangerRed.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
                     ) {
-                        Text(
-                            text = errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DangerRed,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = DangerRed,
+                                textAlign = TextAlign.Center
+                            )
+                            if (extractedSha1 != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newPlainText("APK SHA-1", extractedSha1)
+                                        )
+                                        Toast.makeText(context, "SHA-1 copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.testTag("copy_sha1_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy SHA-1")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -261,7 +296,7 @@ fun AuthScreen(
                 }
 
                 Text(
-                    text = "Syncs your memories, reminders, and routines securely with your Google account.",
+                    text = "Syncs your memories, chats, reminders, and routines securely with your Google account.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     textAlign = TextAlign.Center

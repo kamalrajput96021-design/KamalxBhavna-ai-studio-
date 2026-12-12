@@ -21,9 +21,11 @@ import com.example.R
 import com.example.ai.BhavnaAiService
 import com.example.data.BhavnaRepository
 import com.example.data.LocalPreferencesStore
+import com.example.device.DeviceController
 import com.example.model.AssistantState
 import com.example.model.BhavnaLanguage
 import com.example.model.ConversationTurn
+import com.example.model.DeviceActionType
 import com.example.model.ReminderItem
 import com.example.model.RoutineItem
 import com.example.model.SavedMemory
@@ -55,6 +57,7 @@ class BhavnaAssistantService : Service() {
     private lateinit var voiceEngine: VoiceEngine
     private lateinit var aiService: BhavnaAiService
     private lateinit var localPrefs: LocalPreferencesStore
+    private lateinit var deviceController: DeviceController
     private lateinit var floatingPanelManager: FloatingPanelManager
     private var repository: BhavnaRepository? = null
 
@@ -77,11 +80,18 @@ class BhavnaAssistantService : Service() {
         voiceEngine = VoiceEngine(this)
         aiService = BhavnaAiService()
         localPrefs = LocalPreferencesStore(this)
+        deviceController = DeviceController(this)
         floatingPanelManager = FloatingPanelManager(
             context = this,
             onToggleMute = { handleToggleMute() },
             onStopService = { stopAssistantService() },
-            onOpenApp = { openMainApp() }
+            onClosePanel = { handleClosePanelOnly() },
+            onOpenApp = { openMainApp() },
+            onPositionChanged = { x, y ->
+                mainScope.launch {
+                    localPrefs.setFloatingPanelPosition(x, y)
+                }
+            }
         )
 
         val dbId = getString(R.string.firestore_database_id)
@@ -131,6 +141,26 @@ class BhavnaAssistantService : Service() {
                 }
             }
         }
+        mainScope.launch {
+            BhavnaServiceBridge.incomingCallAnnouncement.collect { caller ->
+                if (cachedProfile.callAssistantEnabled &&
+                    !BhavnaServiceBridge.isMuted.value &&
+                    voiceEngine.isTtsReady()
+                ) {
+                    restartListeningJob?.cancel()
+                    voiceEngine.cancelListening()
+                    val msg = "Incoming call from $caller"
+                    BhavnaServiceBridge.updateAssistantState(AssistantState.Speaking(msg))
+                    refreshOverlayAndNotification()
+                    voiceEngine.speak(
+                        text = msg,
+                        voiceOption = BhavnaServiceBridge.activeVoice.value,
+                        muted = false,
+                        language = BhavnaServiceBridge.activeLanguage.value
+                    )
+                }
+            }
+        }
         startCloudProfileSync()
     }
 
@@ -148,7 +178,8 @@ class BhavnaAssistantService : Service() {
                             BhavnaServiceBridge.updatePreferences(
                                 language = profile.resolvedLanguage,
                                 theme = profile.resolvedOrbTheme,
-                                voice = profile.resolvedVoice
+                                voice = profile.resolvedVoice,
+                                callAssistant = profile.callAssistantEnabled
                             )
                             refreshOverlayAndNotification()
                         }
@@ -178,6 +209,10 @@ class BhavnaAssistantService : Service() {
                 stopAssistantService()
                 return START_NOT_STICKY
             }
+            BhavnaServiceBridge.ACTION_HIDE_PANEL -> {
+                handleClosePanelOnly()
+                return START_STICKY
+            }
             BhavnaServiceBridge.ACTION_TOGGLE_MUTE -> {
                 handleToggleMute()
                 return START_STICKY
@@ -195,7 +230,7 @@ class BhavnaAssistantService : Service() {
                 continuousEnabled = intent?.getBooleanExtra(
                     BhavnaServiceBridge.EXTRA_CONTINUOUS,
                     continuousEnabled
-                ) ?: true
+                ) ?: false
                 floatingPanelRequested = intent?.getBooleanExtra(
                     BhavnaServiceBridge.EXTRA_FLOATING_PANEL,
                     floatingPanelRequested
@@ -208,7 +243,7 @@ class BhavnaAssistantService : Service() {
                     )
                 }
 
-                startForegroundWithType(hasMicPermission)
+                startForegroundWithType(hasMicPermission && continuousEnabled)
 
                 if (!continuousEnabled && !floatingPanelRequested) {
                     stopAssistantService()
@@ -218,13 +253,17 @@ class BhavnaAssistantService : Service() {
                 BhavnaServiceBridge.updateContinuousListening(continuousEnabled)
 
                 if (floatingPanelRequested && BhavnaServiceBridge.canDrawOverlays(this)) {
-                    val shown = floatingPanelManager.show(
-                        theme = BhavnaServiceBridge.activeTheme.value,
-                        assistantState = BhavnaServiceBridge.serviceAssistantState.value,
-                        muted = BhavnaServiceBridge.isMuted.value,
-                        continuousListening = continuousEnabled
-                    )
-                    BhavnaServiceBridge.updateFloatingPanelVisible(shown)
+                    mainScope.launch {
+                        val savedPos = localPrefs.getFloatingPanelPositionNow()
+                        val shown = floatingPanelManager.show(
+                            theme = BhavnaServiceBridge.activeTheme.value,
+                            assistantState = BhavnaServiceBridge.serviceAssistantState.value,
+                            muted = BhavnaServiceBridge.isMuted.value,
+                            continuousListening = continuousEnabled,
+                            savedPosition = savedPos
+                        )
+                        BhavnaServiceBridge.updateFloatingPanelVisible(shown)
+                    }
                 } else {
                     floatingPanelManager.hide()
                     BhavnaServiceBridge.updateFloatingPanelVisible(false)
@@ -246,11 +285,13 @@ class BhavnaAssistantService : Service() {
         }
     }
 
-    private fun startForegroundWithType(hasMicPermission: Boolean) {
+    private fun startForegroundWithType(needsMicFgs: Boolean) {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgsType = if (hasMicPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val fgsType = if (needsMicFgs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             } else {
                 0
             }
@@ -358,14 +399,30 @@ class BhavnaAssistantService : Service() {
                     reminders = cachedReminders,
                     routines = cachedRoutines,
                     history = serviceHistory.toList(),
+                    chatMode = false,
                     onPartialUpdate = { partial ->
                         BhavnaServiceBridge.updateAssistantState(AssistantState.Streaming(partial))
                         refreshOverlayAndNotification()
                     }
                 )
 
+                var actionNote = ""
+                var spokenReply = result.reply
+                if (result.deviceAction.type != DeviceActionType.NONE) {
+                    val actionResult = deviceController.execute(result.deviceAction, activeProfile)
+                    actionNote = actionResult.statusMessage
+                    if (!actionResult.executed && actionResult.statusMessage.isNotBlank()) {
+                        spokenReply = actionResult.statusMessage
+                    } else if (actionResult.executed &&
+                        (result.deviceAction.type == DeviceActionType.READ_SCREEN ||
+                            result.deviceAction.type == DeviceActionType.READ_NOTIFICATIONS)
+                    ) {
+                        spokenReply = actionResult.statusMessage
+                    }
+                }
+
                 serviceHistory.add(content("user") { text(clean) })
-                serviceHistory.add(content("model") { text(result.reply) })
+                serviceHistory.add(content("model") { text(spokenReply) })
                 if (serviceHistory.size > 20) {
                     repeat(2) { serviceHistory.removeAt(0) }
                 }
@@ -381,18 +438,19 @@ class BhavnaAssistantService : Service() {
                 BhavnaServiceBridge.updateLastTurn(
                     ConversationTurn(
                         userPrompt = clean,
-                        assistantReply = result.reply,
+                        assistantReply = spokenReply,
                         savedMemories = result.memoriesToSave,
-                        addedReminders = result.remindersToAdd.map { it.first }
+                        addedReminders = result.remindersToAdd.map { it.first },
+                        deviceActionNote = actionNote
                     )
                 )
 
                 val muted = BhavnaServiceBridge.isMuted.value
                 if (!muted && voiceEngine.isTtsReady()) {
-                    BhavnaServiceBridge.updateAssistantState(AssistantState.Speaking(result.reply))
+                    BhavnaServiceBridge.updateAssistantState(AssistantState.Speaking(spokenReply))
                     refreshOverlayAndNotification()
                     voiceEngine.speak(
-                        text = result.reply,
+                        text = spokenReply,
                         voiceOption = BhavnaServiceBridge.activeVoice.value,
                         muted = false,
                         language = BhavnaServiceBridge.activeLanguage.value
@@ -429,6 +487,23 @@ class BhavnaAssistantService : Service() {
             localPrefs.setTtsMuted(next)
         }
         refreshOverlayAndNotification()
+    }
+
+    private fun handleClosePanelOnly() {
+        floatingPanelRequested = false
+        floatingPanelManager.hide()
+        BhavnaServiceBridge.updateFloatingPanelVisible(false)
+        mainScope.launch {
+            localPrefs.setFloatingPanelEnabled(false)
+            Firebase.auth.currentUser?.uid?.let {
+                repository?.updateFeatureToggle("floatingPanelEnabled", false)
+            }
+            if (!continuousEnabled) {
+                stopAssistantService()
+            } else {
+                refreshOverlayAndNotification()
+            }
+        }
     }
 
     private fun openMainApp() {
@@ -508,7 +583,7 @@ class BhavnaAssistantService : Service() {
         val statusText = when {
             continuousEnabled && muted -> "Continuous listening ($langName) • Muted"
             continuousEnabled -> "Continuous speech listening active ($langName)"
-            floatingPanelRequested -> "Floating panel active ($langName)"
+            floatingPanelRequested -> "Floating assistant active ($langName)"
             else -> "Bhavna assistant ready"
         }
 

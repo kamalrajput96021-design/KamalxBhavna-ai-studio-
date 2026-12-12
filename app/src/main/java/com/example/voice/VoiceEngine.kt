@@ -32,6 +32,9 @@ class VoiceEngine(context: Context) {
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
 
+    private val _isListening = MutableStateFlow(false)
+    val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
@@ -86,6 +89,7 @@ class VoiceEngine(context: Context) {
         onErrorCallback = onError
         _partialTranscript.value = ""
         _audioLevel.value = 0.15f
+        _isListening.value = true
 
         try {
             speechRecognizer?.destroy()
@@ -95,6 +99,7 @@ class VoiceEngine(context: Context) {
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     _audioLevel.value = 0.25f
+                    _isListening.value = true
                 }
 
                 override fun onBeginningOfSpeech() {
@@ -110,10 +115,12 @@ class VoiceEngine(context: Context) {
 
                 override fun onEndOfSpeech() {
                     _audioLevel.value = 0.1f
+                    _isListening.value = false
                 }
 
                 override fun onError(error: Int) {
                     _audioLevel.value = 0f
+                    _isListening.value = false
                     onErrorCode?.invoke(error)
                     val message = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
@@ -121,14 +128,15 @@ class VoiceEngine(context: Context) {
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "Speech service needs network access. Try typing your message."
                         SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Tap the mic and try again."
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic or type below."
-                        else -> "Voice capture stopped ($error). You can also type below."
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic or open Keyboard chat."
+                        else -> "Voice capture stopped ($error). You can also open Keyboard chat."
                     }
                     onErrorCallback?.invoke(message)
                 }
 
                 override fun onResults(results: Bundle?) {
                     _audioLevel.value = 0f
+                    _isListening.value = false
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val spoken = matches?.firstOrNull()?.trim().orEmpty()
                     if (spoken.isNotEmpty()) {
@@ -160,22 +168,26 @@ class VoiceEngine(context: Context) {
                 if (language != BhavnaLanguage.AUTO) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechLocaleTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechLocaleTag)
+                } else {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
                 }
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
             }
             recognizer.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start SpeechRecognizer", e)
             _audioLevel.value = 0f
-            onError("Could not start microphone listener. Try typing below.")
+            _isListening.value = false
+            onError("Could not start microphone listener. Try typing in chat instead.")
         }
     }
 
     fun stopListening() {
         _audioLevel.value = 0f
+        _isListening.value = false
         try {
             speechRecognizer?.stopListening()
         } catch (_: Exception) {
@@ -184,6 +196,7 @@ class VoiceEngine(context: Context) {
 
     fun cancelListening() {
         _audioLevel.value = 0f
+        _isListening.value = false
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
@@ -192,8 +205,15 @@ class VoiceEngine(context: Context) {
         speechRecognizer = null
     }
 
-    private fun resolveTtsLocale(language: BhavnaLanguage): Locale {
+    private fun resolveTtsLocale(language: BhavnaLanguage, text: String): Locale {
         val engine = tts ?: return Locale.getDefault()
+        if (language == BhavnaLanguage.AUTO) {
+            val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
+            val desiredAuto = Locale.forLanguageTag(if (hasDevanagari) "hi-IN" else "en-IN")
+            if (engine.isLanguageAvailable(desiredAuto) >= TextToSpeech.LANG_AVAILABLE) {
+                return desiredAuto
+            }
+        }
         val desired = Locale.forLanguageTag(language.ttsLocaleTag)
         val availability = engine.isLanguageAvailable(desired)
         if (availability >= TextToSpeech.LANG_AVAILABLE) {
@@ -212,12 +232,13 @@ class VoiceEngine(context: Context) {
         muted: Boolean,
         language: BhavnaLanguage = BhavnaLanguage.AUTO
     ) {
-        if (muted || !ttsReady || text.isBlank()) {
+        val cleanText = stripMarkdownForSpeech(text)
+        if (muted || !ttsReady || cleanText.isBlank()) {
             _isSpeaking.value = false
             return
         }
         try {
-            val targetLocale = resolveTtsLocale(language)
+            val targetLocale = resolveTtsLocale(language, cleanText)
             tts?.language = targetLocale
             tts?.setPitch(voiceOption.ttsPitch)
             tts?.setSpeechRate(voiceOption.ttsRate)
@@ -243,7 +264,7 @@ class VoiceEngine(context: Context) {
             }
             val utteranceId = UUID.randomUUID().toString()
             _isSpeaking.value = true
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         } catch (e: Exception) {
             Log.e(TAG, "TTS speak failed", e)
             _isSpeaking.value = false
@@ -260,6 +281,7 @@ class VoiceEngine(context: Context) {
 
     fun release() {
         _audioLevel.value = 0f
+        _isListening.value = false
         _isSpeaking.value = false
         try {
             speechRecognizer?.destroy()
@@ -272,5 +294,14 @@ class VoiceEngine(context: Context) {
         } catch (_: Exception) {
         }
         tts = null
+    }
+
+    private fun stripMarkdownForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("```[\\s\\S]*?```"), " code snippet. ")
+            .replace(Regex("`([^`]*)`"), "$1")
+            .replace(Regex("[*_#~>]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 }

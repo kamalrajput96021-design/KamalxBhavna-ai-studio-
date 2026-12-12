@@ -3,17 +3,24 @@ package com.example.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -29,32 +36,44 @@ class FloatingPanelManager(
     private val context: Context,
     private val onToggleMute: () -> Unit,
     private val onStopService: () -> Unit,
-    private val onOpenApp: () -> Unit
+    private val onClosePanel: () -> Unit,
+    private val onOpenApp: () -> Unit,
+    private val onPositionChanged: (Int, Int) -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var rootView: LinearLayout? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var rootContainer: LinearLayout? = null
+    private var orbButtonFrame: FrameLayout? = null
+    private var appIconView: ImageView? = null
+    private var quickMenuRow: LinearLayout? = null
+    private var muteMenuButton: TextView? = null
+    private var minimizeMenuButton: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    private var statusDotView: View? = null
-    private var statusTextView: TextView? = null
-    private var muteButtonLayout: LinearLayout? = null
-    private var muteIconView: ImageView? = null
-    private var muteLabelView: TextView? = null
+
+    private var isMenuExpanded = false
+    private var isMinimized = false
+    private var latestTheme = OrbColorTheme.EMERALD_PULSE
+    private var latestState: AssistantState = AssistantState.Idle
+    private var latestMuted = false
+    private var latestContinuous = false
 
     val isShowing: Boolean
-        get() = rootView != null
+        get() = rootContainer != null
 
     @SuppressLint("ClickableViewAccessibility")
     fun show(
         theme: OrbColorTheme,
         assistantState: AssistantState,
         muted: Boolean,
-        continuousListening: Boolean
+        continuousListening: Boolean,
+        savedPosition: Pair<Int, Int>? = null
     ): Boolean {
         if (!BhavnaServiceBridge.canDrawOverlays(context)) {
             Log.w(TAG, "Cannot show floating panel without SYSTEM_ALERT_WINDOW permission")
             return false
         }
-        if (rootView != null) {
+        if (rootContainer != null) {
             update(theme, assistantState, muted, continuousListening)
             return true
         }
@@ -62,6 +81,14 @@ class FloatingPanelManager(
         return try {
             val density = context.resources.displayMetrics.density
             fun dp(value: Int): Int = (value * density).toInt()
+            val screenWidth = context.resources.displayMetrics.widthPixels
+            val screenHeight = context.resources.displayMetrics.heightPixels
+
+            val orbSizePx = dp(52)
+            val defaultX = (screenWidth - orbSizePx - dp(16)).coerceAtLeast(dp(12))
+            val defaultY = (screenHeight / 3).coerceIn(dp(72), screenHeight - orbSizePx - dp(96))
+            val startX = (savedPosition?.first ?: defaultX).coerceIn(0, (screenWidth - orbSizePx).coerceAtLeast(0))
+            val startY = (savedPosition?.second ?: defaultY).coerceIn(dp(24), (screenHeight - orbSizePx - dp(48)).coerceAtLeast(dp(24)))
 
             val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -79,90 +106,162 @@ class FloatingPanelManager(
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = dp(20)
-                y = dp(120)
+                x = startX
+                y = startY
             }
 
             val container = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(22).toFloat()
-                    setColor(Color.parseColor("#EC111916"))
-                    setStroke(dp(1), Color.parseColor("#38FFFFFF"))
-                }
-                elevation = dp(10).toFloat()
-            }
-
-            // Drag handle + status header
-            val headerRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4), dp(2), dp(4), dp(8))
             }
 
-            val dot = View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
-                    marginEnd = dp(8)
+            val circleFrame = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(orbSizePx, orbSizePx)
+                elevation = dp(10).toFloat()
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Bhavna floating assistant. Tap to open, long press for controls."
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setOval(0, 0, view.width, view.height)
+                    }
                 }
             }
-            statusDotView = dot
 
-            val titleColumn = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f
-                )
+            val iconView = ImageView(context).apply {
+                val iconPad = dp(6)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                ).apply {
+                    setMargins(iconPad, iconPad, iconPad, iconPad)
+                }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageResource(R.mipmap.ic_launcher_round)
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setOval(0, 0, view.width, view.height)
+                    }
+                }
+            }
+            circleFrame.addView(iconView)
+
+            val menuPill = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = View.GONE
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(24).toFloat()
+                    setColor(Color.parseColor("#E60F1613"))
+                    setStroke(dp(1), Color.parseColor("#38FFFFFF"))
+                }
+                elevation = dp(8).toFloat()
             }
 
-            val titleLabel = TextView(context).apply {
-                text = "Bhavna"
-                setTextColor(Color.parseColor("#F5F9F7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setTypeface(typeface, Typeface.BOLD)
+            val muteBtn = createCompactActionChip(
+                label = if (muted) "Unmute" else "Mute",
+                bgColor = Color.parseColor("#24FFFFFF"),
+                textColor = Color.parseColor("#F4F8F6"),
+                dp = ::dp
+            ) {
+                onToggleMute()
             }
-            val statusLabel = TextView(context).apply {
-                setTextColor(Color.parseColor("#B6C5BE"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            val minBtn = createCompactActionChip(
+                label = "Min",
+                bgColor = Color.parseColor("#24FFFFFF"),
+                textColor = Color.parseColor("#F4F8F6"),
+                dp = ::dp
+            ) {
+                toggleMinimize()
             }
-            statusTextView = statusLabel
+            val stopBtn = createCompactActionChip(
+                label = "Stop",
+                bgColor = Color.parseColor("#44FF6B6B"),
+                textColor = Color.parseColor("#FFDADA"),
+                dp = ::dp
+            ) {
+                collapseMenu()
+                onStopService()
+            }
+            val closeBtn = createCompactActionChip(
+                label = "Close",
+                bgColor = Color.parseColor("#24FFFFFF"),
+                textColor = Color.parseColor("#D5E2DC"),
+                dp = ::dp
+            ) {
+                collapseMenu()
+                onClosePanel()
+            }
 
-            titleColumn.addView(titleLabel)
-            titleColumn.addView(statusLabel)
-            headerRow.addView(dot)
-            headerRow.addView(titleColumn)
+            listOf(muteBtn, minBtn, stopBtn).forEach { chip ->
+                (chip.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+            }
+            menuPill.addView(muteBtn)
+            menuPill.addView(minBtn)
+            menuPill.addView(stopBtn)
+            menuPill.addView(closeBtn)
 
-            // Drag gesture attached to header
+            orbButtonFrame = circleFrame
+            appIconView = iconView
+            quickMenuRow = menuPill
+            muteMenuButton = muteBtn
+            minimizeMenuButton = minBtn
+
+            // Initial child order based on screen side
+            arrangeContainerOrder(container, circleFrame, menuPill, startX, screenWidth, ::dp)
+
             val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+            val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(380L)
             var initialX = 0
             var initialY = 0
-            var touchStartX = 0f
-            var touchStartY = 0f
+            var downRawX = 0f
+            var downRawY = 0f
             var isDragging = false
+            var longPressTriggered = false
 
-            headerRow.setOnTouchListener { _, event ->
+            val longPressRunnable = Runnable {
+                if (!isDragging && rootContainer != null) {
+                    longPressTriggered = true
+                    circleFrame.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    toggleMenu(screenWidth, ::dp)
+                }
+            }
+
+            circleFrame.setOnTouchListener { view, event ->
                 val lp = layoutParams ?: return@setOnTouchListener false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         initialX = lp.x
                         initialY = lp.y
-                        touchStartX = event.rawX
-                        touchStartY = event.rawY
+                        downRawX = event.rawX
+                        downRawY = event.rawY
                         isDragging = false
+                        longPressTriggered = false
+                        view.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90L).start()
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        mainHandler.postDelayed(longPressRunnable, longPressTimeout)
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val dx = (event.rawX - touchStartX).toInt()
-                        val dy = (event.rawY - touchStartY).toInt()
-                        if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        val dx = (event.rawX - downRawX).toInt()
+                        val dy = (event.rawY - downRawY).toInt()
+                        if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                             isDragging = true
+                            mainHandler.removeCallbacks(longPressRunnable)
+                            if (isMenuExpanded) {
+                                collapseMenu()
+                            }
                         }
                         if (isDragging) {
-                            lp.x = initialX + dx
-                            lp.y = initialY + dy
+                            val currentSize = if (isMinimized) dp(38) else orbSizePx
+                            val maxX = (screenWidth - currentSize).coerceAtLeast(0)
+                            val maxY = (screenHeight - currentSize - dp(24)).coerceAtLeast(dp(24))
+                            lp.x = (initialX + dx).coerceIn(0, maxX)
+                            lp.y = (initialY + dy).coerceIn(dp(24), maxY)
                             try {
                                 windowManager.updateViewLayout(container, lp)
                             } catch (_: Exception) {
@@ -170,118 +269,157 @@ class FloatingPanelManager(
                         }
                         true
                     }
+                    MotionEvent.ACTION_UP -> {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        view.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setInterpolator(OvershootInterpolator(1.4f))
+                            .setDuration(150L)
+                            .start()
+
+                        if (isDragging) {
+                            arrangeContainerOrder(container, circleFrame, menuPill, lp.x, screenWidth, ::dp)
+                            onPositionChanged(lp.x, lp.y)
+                        } else if (!longPressTriggered) {
+                            if (isMinimized) {
+                                isMinimized = false
+                                applyOrbSizeAndTheme()
+                            } else if (isMenuExpanded) {
+                                collapseMenu()
+                            } else {
+                                onOpenApp()
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                        true
+                    }
                     else -> false
                 }
             }
 
-            // Action row: Mute | Stop | Open App
-            val actionsRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-
-            val (muteLayout, muteIcon, muteLabel) = createActionButton(
-                iconRes = android.R.drawable.ic_lock_silent_mode_off,
-                label = "Mute",
-                bgColor = Color.parseColor("#1FFFFFFF"),
-                textColor = Color.parseColor("#F5F9F7"),
-                dp = ::dp,
-                onClick = onToggleMute
-            )
-            muteButtonLayout = muteLayout
-            muteIconView = muteIcon
-            muteLabelView = muteLabel
-
-            val (stopLayout, _, _) = createActionButton(
-                iconRes = android.R.drawable.ic_media_pause,
-                label = "Stop",
-                bgColor = Color.parseColor("#33FF6B6B"),
-                textColor = Color.parseColor("#FFD2D2"),
-                dp = ::dp,
-                onClick = onStopService
-            )
-
-            val (openLayout, _, _) = createActionButton(
-                iconRes = R.mipmap.ic_launcher_round,
-                label = "Open",
-                bgColor = Color.parseColor("#2A4BE0A8"),
-                textColor = Color.parseColor("#E6FFF6"),
-                dp = ::dp,
-                tintIcon = false,
-                onClick = onOpenApp
-            )
-
-            (muteLayout.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
-            (stopLayout.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
-
-            actionsRow.addView(muteLayout)
-            actionsRow.addView(stopLayout)
-            actionsRow.addView(openLayout)
-
-            container.addView(headerRow)
-            container.addView(actionsRow)
-
-            rootView = container
+            rootContainer = container
             layoutParams = params
             windowManager.addView(container, params)
+            container.alpha = 0f
+            container.scaleX = 0.7f
+            container.scaleY = 0.7f
+            container.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setInterpolator(OvershootInterpolator(1.2f))
+                .setDuration(220L)
+                .start()
+
             update(theme, assistantState, muted, continuousListening)
             true
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to display floating panel", e)
-            rootView = null
+            Log.e(TAG, "Failed to display floating circular icon", e)
+            rootContainer = null
             layoutParams = null
             false
         }
     }
 
-    private fun createActionButton(
-        iconRes: Int,
+    private fun createCompactActionChip(
         label: String,
         bgColor: Int,
         textColor: Int,
         dp: (Int) -> Int,
-        tintIcon: Boolean = true,
         onClick: () -> Unit
-    ): Triple<LinearLayout, ImageView, TextView> {
-        val button = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            minimumHeight = dp(48)
-            minimumWidth = dp(70)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            isClickable = true
-            isFocusable = true
-            contentDescription = label
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(14).toFloat()
-                setColor(bgColor)
-                setStroke(dp(1), Color.parseColor("#28FFFFFF"))
-            }
-            setOnClickListener { onClick() }
+    ): TextView = TextView(context).apply {
+        text = label
+        setTextColor(textColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        setTypeface(typeface, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        minimumHeight = dp(36)
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        isClickable = true
+        isFocusable = true
+        contentDescription = label
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(16).toFloat()
+            setColor(bgColor)
         }
-        val icon = ImageView(context).apply {
-            setImageResource(iconRes)
-            if (tintIcon) {
-                setColorFilter(textColor)
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
-                marginEnd = dp(6)
-            }
+        setOnClickListener { onClick() }
+    }
+
+    private fun arrangeContainerOrder(
+        container: LinearLayout,
+        circleFrame: FrameLayout,
+        menuPill: LinearLayout,
+        orbX: Int,
+        screenWidth: Int,
+        dp: (Int) -> Int
+    ) {
+        container.removeAllViews()
+        val showMenuOnLeft = orbX > screenWidth / 2
+        val menuParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            if (showMenuOnLeft) marginEnd = dp(8) else marginStart = dp(8)
         }
-        val textView = TextView(context).apply {
-            text = label
-            setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, Typeface.BOLD)
+        menuPill.layoutParams = menuParams
+        if (showMenuOnLeft) {
+            container.addView(menuPill)
+            container.addView(circleFrame)
+        } else {
+            container.addView(circleFrame)
+            container.addView(menuPill)
         }
-        button.addView(icon)
-        button.addView(textView)
-        return Triple(button, icon, textView)
+    }
+
+    private fun toggleMenu(screenWidth: Int, dp: (Int) -> Int) {
+        val container = rootContainer ?: return
+        val circleFrame = orbButtonFrame ?: return
+        val menuPill = quickMenuRow ?: return
+        val lp = layoutParams ?: return
+        isMenuExpanded = !isMenuExpanded
+        if (isMenuExpanded) {
+            if (isMinimized) {
+                isMinimized = false
+                applyOrbSizeAndTheme()
+            }
+            arrangeContainerOrder(container, circleFrame, menuPill, lp.x, screenWidth, dp)
+            menuPill.visibility = View.VISIBLE
+            menuPill.alpha = 0f
+            menuPill.animate().alpha(1f).setDuration(160L).start()
+        } else {
+            menuPill.visibility = View.GONE
+        }
+        try {
+            windowManager.updateViewLayout(container, lp)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun collapseMenu() {
+        isMenuExpanded = false
+        quickMenuRow?.visibility = View.GONE
+        val container = rootContainer ?: return
+        val lp = layoutParams ?: return
+        try {
+            windowManager.updateViewLayout(container, lp)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toggleMinimize() {
+        isMinimized = !isMinimized
+        collapseMenu()
+        applyOrbSizeAndTheme()
     }
 
     fun update(
@@ -290,64 +428,77 @@ class FloatingPanelManager(
         muted: Boolean,
         continuousListening: Boolean
     ) {
-        if (rootView == null) return
-        val accentArgb = theme.accent.toArgb()
-        val glowArgb = theme.primaryGlow.toArgb()
-        val dotColor = when {
-            assistantState is AssistantState.Error -> Color.parseColor("#FF6B6B")
-            assistantState is AssistantState.Listening || continuousListening -> glowArgb
-            assistantState is AssistantState.Thinking || assistantState is AssistantState.Streaming -> accentArgb
-            else -> Color.parseColor("#8FA39B")
+        latestTheme = theme
+        latestState = assistantState
+        latestMuted = muted
+        latestContinuous = continuousListening
+        if (rootContainer == null) return
+        applyOrbSizeAndTheme()
+    }
+
+    private fun applyOrbSizeAndTheme() {
+        val density = context.resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density).toInt()
+        val circleFrame = orbButtonFrame ?: return
+        val targetSize = if (isMinimized) dp(38) else dp(52)
+        val lp = circleFrame.layoutParams
+        if (lp.width != targetSize || lp.height != targetSize) {
+            lp.width = targetSize
+            lp.height = targetSize
+            circleFrame.layoutParams = lp
         }
-        statusDotView?.background = GradientDrawable().apply {
+        circleFrame.alpha = if (isMinimized) 0.60f else 0.96f
+
+        val accentArgb = latestTheme.accent.toArgb()
+        val glowArgb = latestTheme.primaryGlow.toArgb()
+        val ringColor = when {
+            latestState is AssistantState.Error -> Color.parseColor("#FF6B6B")
+            latestState is AssistantState.Listening || latestContinuous -> glowArgb
+            latestState is AssistantState.Thinking ||
+                latestState is AssistantState.Streaming ||
+                latestState is AssistantState.Speaking -> accentArgb
+            else -> Color.parseColor("#70FFFFFF")
+        }
+        val strokeWidth = if (
+            latestState is AssistantState.Listening ||
+            latestState is AssistantState.Speaking ||
+            latestContinuous
+        ) dp(2).coerceAtLeast(2) else dp(1).coerceAtLeast(1)
+
+        circleFrame.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(dotColor)
+            setColor(Color.parseColor("#D90D1411"))
+            setStroke(strokeWidth, ringColor)
         }
 
-        statusTextView?.text = when (assistantState) {
-            is AssistantState.Listening -> "Listening..."
-            is AssistantState.Thinking -> "Thinking..."
-            is AssistantState.Streaming -> "Replying..."
-            is AssistantState.Speaking -> if (muted) "Muted" else "Speaking..."
-            is AssistantState.Error -> "Mic paused"
-            AssistantState.Idle -> when {
-                muted && continuousListening -> "Listening (Muted)"
-                continuousListening -> "Continuous ready"
-                muted -> "Muted"
-                else -> "Ready"
+        muteMenuButton?.apply {
+            text = if (latestMuted) "Unmute" else "Mute"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(if (latestMuted) Color.parseColor("#55F59E0B") else Color.parseColor("#24FFFFFF"))
             }
         }
-
-        val density = context.resources.displayMetrics.density
-        val radius = (14 * density)
-        val strokeWidth = (1 * density).toInt().coerceAtLeast(1)
-        muteIconView?.setImageResource(
-            if (muted) android.R.drawable.ic_lock_silent_mode
-            else android.R.drawable.ic_lock_silent_mode_off
-        )
-        muteLabelView?.text = if (muted) "Unmute" else "Mute"
-        muteButtonLayout?.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius
-            setColor(if (muted) Color.parseColor("#44F59E0B") else Color.parseColor("#1FFFFFFF"))
-            setStroke(strokeWidth, Color.parseColor("#28FFFFFF"))
-        }
+        minimizeMenuButton?.text = if (isMinimized) "Full" else "Min"
     }
 
     fun hide() {
-        val view = rootView ?: return
+        mainHandler.removeCallbacksAndMessages(null)
+        val view = rootContainer ?: return
         try {
             windowManager.removeViewImmediate(view)
         } catch (e: Exception) {
             Log.w(TAG, "Error removing floating panel", e)
         } finally {
-            rootView = null
+            rootContainer = null
+            orbButtonFrame = null
+            appIconView = null
+            quickMenuRow = null
+            muteMenuButton = null
+            minimizeMenuButton = null
             layoutParams = null
-            statusDotView = null
-            statusTextView = null
-            muteButtonLayout = null
-            muteIconView = null
-            muteLabelView = null
+            isMenuExpanded = false
+            isMinimized = false
         }
     }
 }

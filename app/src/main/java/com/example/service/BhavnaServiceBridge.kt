@@ -10,14 +10,18 @@ import com.example.model.BhavnaLanguage
 import com.example.model.ConversationTurn
 import com.example.model.VoiceOption
 import com.example.ui.theme.OrbColorTheme
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object BhavnaServiceBridge {
 
     const val ACTION_START = "com.example.action.START_BHAVNA_SERVICE"
     const val ACTION_STOP = "com.example.action.STOP_BHAVNA_SERVICE"
+    const val ACTION_HIDE_PANEL = "com.example.action.HIDE_FLOATING_PANEL"
     const val ACTION_TOGGLE_MUTE = "com.example.action.TOGGLE_MUTE"
     const val ACTION_UPDATE_CONFIG = "com.example.action.UPDATE_CONFIG"
     const val EXTRA_CONTINUOUS = "extra_continuous"
@@ -34,6 +38,12 @@ object BhavnaServiceBridge {
 
     private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
+
+    private val _callAssistantEnabled = MutableStateFlow(false)
+    val callAssistantEnabled: StateFlow<Boolean> = _callAssistantEnabled.asStateFlow()
+
+    private val _incomingCallAnnouncement = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val incomingCallAnnouncement: SharedFlow<String> = _incomingCallAnnouncement.asSharedFlow()
 
     private val _serviceAssistantState = MutableStateFlow<AssistantState>(AssistantState.Idle)
     val serviceAssistantState: StateFlow<AssistantState> = _serviceAssistantState.asStateFlow()
@@ -79,6 +89,16 @@ object BhavnaServiceBridge {
         _isMuted.value = muted
     }
 
+    fun updateCallAssistantEnabled(enabled: Boolean) {
+        _callAssistantEnabled.value = enabled
+    }
+
+    fun emitIncomingCallAnnouncement(caller: String) {
+        if (caller.isNotBlank()) {
+            _incomingCallAnnouncement.tryEmit(caller.trim())
+        }
+    }
+
     fun updateAssistantState(state: AssistantState) {
         _serviceAssistantState.value = state
     }
@@ -99,12 +119,14 @@ object BhavnaServiceBridge {
         language: BhavnaLanguage? = null,
         theme: OrbColorTheme? = null,
         voice: VoiceOption? = null,
-        muted: Boolean? = null
+        muted: Boolean? = null,
+        callAssistant: Boolean? = null
     ) {
         if (language != null) _activeLanguage.value = language
         if (theme != null) _activeTheme.value = theme
         if (voice != null) _activeVoice.value = voice
         if (muted != null) _isMuted.value = muted
+        if (callAssistant != null) _callAssistantEnabled.value = callAssistant
     }
 
     fun canDrawOverlays(context: Context): Boolean =
@@ -125,17 +147,19 @@ object BhavnaServiceBridge {
             stopService(context)
             return
         }
-        if (!hasMicPermission(context)) {
+        if (continuousListening && !hasMicPermission(context)) {
             _isContinuousListening.value = false
-            _isFloatingPanelVisible.value = false
             _serviceAssistantState.value = AssistantState.Error(
-                "Microphone permission is required before starting the background service."
+                "Microphone permission is required for continuous listening."
             )
-            return
+            if (!floatingPanel) {
+                _isFloatingPanelVisible.value = false
+                return
+            }
         }
         val intent = Intent(context, BhavnaAssistantService::class.java).apply {
             action = ACTION_START
-            putExtra(EXTRA_CONTINUOUS, continuousListening)
+            putExtra(EXTRA_CONTINUOUS, continuousListening && hasMicPermission(context))
             putExtra(EXTRA_FLOATING_PANEL, floatingPanel)
         }
         ContextCompat.startForegroundService(context, intent)

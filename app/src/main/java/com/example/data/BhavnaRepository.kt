@@ -1,6 +1,8 @@
 package com.example.data
 
 import com.example.model.BhavnaLanguage
+import com.example.model.ChatMessage
+import com.example.model.ChatSession
 import com.example.model.ReminderItem
 import com.example.model.RoutineItem
 import com.example.model.SavedMemory
@@ -107,6 +109,49 @@ class BhavnaRepository(
                 .map { snapshot ->
                     snapshot.toObjects(
                         RoutineItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeChatSessions(userId: String): Flow<List<ChatSession>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch." }
+        val path = "users/$uid/chats"
+        emitAll(
+            db.collection("users").document(uid).collection("chats")
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ChatSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeChatMessages(userId: String, chatId: String): Flow<List<ChatMessage>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch." }
+        val path = "users/$uid/chats/$chatId/messages"
+        emitAll(
+            db.collection("users").document(uid).collection("chats")
+                .document(chatId).collection("messages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ChatMessage::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
@@ -333,6 +378,163 @@ class BhavnaRepository(
         }
     }
 
+    suspend fun createChatSession(title: String, preview: String = ""): Result<String> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().ifBlank { "New Chat" }.take(120)
+            val cleanPreview = preview.trim().take(240)
+            val docRef = db.collection("users").document(uid).collection("chats").document()
+            path = docRef.path
+            docRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "title" to cleanTitle,
+                    "lastMessagePreview" to cleanPreview,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateChatSessionMeta(
+        chatId: String,
+        title: String? = null,
+        preview: String? = null
+    ): Result<Unit> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            require(chatId.isNotBlank()) { "Chat ID cannot be blank" }
+            val docRef = db.collection("users").document(uid).collection("chats").document(chatId)
+            path = docRef.path
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (title != null) {
+                updates["title"] = title.trim().ifBlank { "New Chat" }.take(120)
+            }
+            if (preview != null) {
+                updates["lastMessagePreview"] = preview.trim().take(240)
+            }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addChatMessage(
+        chatId: String,
+        role: String,
+        text: String,
+        imageUri: String? = null,
+        hasImage: Boolean = false,
+        deviceActionNote: String = ""
+    ): Result<String> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            require(chatId.isNotBlank()) { "Chat ID cannot be blank" }
+            val safeRole = if (role == "model") "model" else "user"
+            val cleanText = text.trim().take(15000)
+            val safeAction = deviceActionNote.trim().take(300)
+            val docRef = db.collection("users").document(uid)
+                .collection("chats").document(chatId)
+                .collection("messages").document()
+            path = docRef.path
+            val payload = buildMap<String, Any> {
+                put("userId", uid)
+                put("chatId", chatId)
+                put("role", safeRole)
+                put("text", cleanText)
+                put("hasImage", hasImage)
+                if (!imageUri.isNullOrBlank()) {
+                    put("imageUri", imageUri.take(1000))
+                }
+                if (safeAction.isNotEmpty()) {
+                    put("deviceActionNote", safeAction)
+                }
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateChatMessage(
+        chatId: String,
+        messageId: String,
+        text: String,
+        deviceActionNote: String = ""
+    ): Result<Unit> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            require(chatId.isNotBlank() && messageId.isNotBlank())
+            val docRef = db.collection("users").document(uid)
+                .collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+            path = docRef.path
+            val updates = mutableMapOf<String, Any>(
+                "text" to text.trim().take(15000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (deviceActionNote.isNotBlank()) {
+                updates["deviceActionNote"] = deviceActionNote.trim().take(300)
+            } else {
+                updates["deviceActionNote"] = FieldValue.delete()
+            }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChatSession(chatId: String): Result<List<String>> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            require(chatId.isNotBlank()) { "Chat ID cannot be blank" }
+            val chatDoc = db.collection("users").document(uid).collection("chats").document(chatId)
+            path = chatDoc.path
+            val msgDocs = chatDoc.collection("messages").get().await().documents
+            val imageUris = msgDocs.mapNotNull { it.getString("imageUri") }
+            if (msgDocs.isNotEmpty()) {
+                val batch = db.batch()
+                msgDocs.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            chatDoc.delete().await()
+            Result.success(imageUris)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun addMemory(content: String, source: String = "assistant"): Result<Unit> {
         var path = "users"
         return try {
@@ -546,6 +748,16 @@ class BhavnaRepository(
             val uid = requireUserId()
             val userDoc = db.collection("users").document(uid)
             path = userDoc.path
+            val chatDocs = userDoc.collection("chats").get().await().documents
+            for (chatDoc in chatDocs) {
+                val msgs = chatDoc.reference.collection("messages").get().await().documents
+                if (msgs.isNotEmpty()) {
+                    val batch = db.batch()
+                    msgs.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+                chatDoc.reference.delete().await()
+            }
             val subCollections = listOf("memories", "reminders", "routines")
             for (sub in subCollections) {
                 val docs = userDoc.collection(sub).get().await().documents

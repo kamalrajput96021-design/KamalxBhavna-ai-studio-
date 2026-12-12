@@ -20,6 +20,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.BhavnaAiService
 import com.example.data.BhavnaRepository
 import com.example.data.LocalPreferencesStore
+import com.example.device.DeviceController
 import com.example.firebase.configureAppCheck
 import com.example.ui.auth.AuthScreen
 import com.example.ui.home.BhavnaHomeScreen
@@ -88,6 +89,7 @@ fun BhavnaAppRoot() {
                             localPrefs = LocalPreferencesStore(app),
                             aiService = BhavnaAiService(),
                             voiceEngine = VoiceEngine(app),
+                            deviceController = DeviceController(app),
                             currentUserId = uid,
                             userDisplayName = user.displayName,
                             userEmail = user.email,

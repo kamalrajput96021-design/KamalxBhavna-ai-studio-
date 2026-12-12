@@ -18,14 +18,14 @@ enum class VoiceOption(
         id = "PUCK",
         label = "Male (Puck)",
         shortTitle = "Voice: Male",
-        ttsPitch = 0.88f,
-        ttsRate = 0.98f
+        ttsPitch = 0.90f,
+        ttsRate = 1.00f
     ),
     KORE(
         id = "KORE",
         label = "Female (Kore)",
         shortTitle = "Voice: Female",
-        ttsPitch = 1.12f,
+        ttsPitch = 1.08f,
         ttsRate = 1.02f
     );
 
@@ -49,7 +49,7 @@ enum class BhavnaLanguage(
         nativeLabel = "Auto",
         speechLocaleTag = "hi-IN",
         ttsLocaleTag = "hi-IN",
-        aiPromptInstruction = "Respond naturally in the same language or dialect the user speaks (Hindi, English, Marwadi, Gujarati, Marathi, Telugu, Bengali, Bihari/Bhojpuri, or Malvi)."
+        aiPromptInstruction = "Respond naturally in the exact language or mix the user uses (Hindi, English, Hinglish, Marwadi, Gujarati, Marathi, Telugu, Bengali, Bihari/Bhojpuri, or Malvi)."
     ),
     HINDI(
         id = "HINDI",
@@ -57,7 +57,7 @@ enum class BhavnaLanguage(
         nativeLabel = "हिन्दी",
         speechLocaleTag = "hi-IN",
         ttsLocaleTag = "hi-IN",
-        aiPromptInstruction = "Respond in natural, warm conversational Hindi (हिन्दी)."
+        aiPromptInstruction = "Respond in warm, natural, everyday conversational Hindi (हिन्दी)."
     ),
     ENGLISH(
         id = "ENGLISH",
@@ -65,7 +65,7 @@ enum class BhavnaLanguage(
         nativeLabel = "English",
         speechLocaleTag = "en-IN",
         ttsLocaleTag = "en-IN",
-        aiPromptInstruction = "Respond in natural, clear conversational English."
+        aiPromptInstruction = "Respond in natural, clear, friendly conversational English."
     ),
     MARWADI(
         id = "MARWADI",
@@ -129,6 +129,42 @@ enum class BhavnaLanguage(
             entries.firstOrNull { it.id == raw || it.name == raw } ?: AUTO
     }
 }
+
+enum class DeviceActionType(val id: String) {
+    NONE("NONE"),
+    OPEN_APP("OPEN_APP"),
+    NAVIGATE_BACK("NAVIGATE_BACK"),
+    NAVIGATE_HOME("NAVIGATE_HOME"),
+    OPEN_RECENTS("OPEN_RECENTS"),
+    OPEN_NOTIFICATIONS("OPEN_NOTIFICATIONS"),
+    OPEN_QUICK_SETTINGS("OPEN_QUICK_SETTINGS"),
+    SCROLL_DOWN("SCROLL_DOWN"),
+    SCROLL_UP("SCROLL_UP"),
+    TAP_TEXT("TAP_TEXT"),
+    TYPE_TEXT("TYPE_TEXT"),
+    READ_SCREEN("READ_SCREEN"),
+    TOGGLE_FLASHLIGHT("TOGGLE_FLASHLIGHT"),
+    FLASHLIGHT_ON("FLASHLIGHT_ON"),
+    FLASHLIGHT_OFF("FLASHLIGHT_OFF"),
+    VOLUME_UP("VOLUME_UP"),
+    VOLUME_DOWN("VOLUME_DOWN"),
+    VOLUME_MUTE("VOLUME_MUTE"),
+    OPEN_WIFI_SETTINGS("OPEN_WIFI_SETTINGS"),
+    OPEN_BLUETOOTH_SETTINGS("OPEN_BLUETOOTH_SETTINGS"),
+    OPEN_DISPLAY_SETTINGS("OPEN_DISPLAY_SETTINGS"),
+    OPEN_SETTINGS("OPEN_SETTINGS"),
+    READ_NOTIFICATIONS("READ_NOTIFICATIONS");
+
+    companion object {
+        fun fromId(raw: String?): DeviceActionType =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: NONE
+    }
+}
+
+data class DeviceActionCommand(
+    val type: DeviceActionType = DeviceActionType.NONE,
+    val target: String = ""
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -198,6 +234,32 @@ data class RoutineItem(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class ChatSession(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "New Chat",
+    val lastMessagePreview: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val chatId: String = "",
+    val role: String = "user",
+    val text: String = "",
+    val imageUri: String? = null,
+    val hasImage: Boolean = false,
+    val deviceActionNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 sealed interface AssistantState {
     data object Idle : AssistantState
     data object Listening : AssistantState
@@ -211,7 +273,8 @@ data class ConversationTurn(
     val userPrompt: String,
     val assistantReply: String,
     val savedMemories: List<String> = emptyList(),
-    val addedReminders: List<String> = emptyList()
+    val addedReminders: List<String> = emptyList(),
+    val deviceActionNote: String = ""
 )
 
 data class DiagnosticCheck(

@@ -79,6 +79,9 @@ test("Unauthenticated user cannot read or write any user data", async () => {
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("routines").get()
   );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("chats").get()
+  );
 });
 
 test("Authenticated owner can create, read, and partially update own profile", async () => {
@@ -156,7 +159,7 @@ test("Authenticated owner can create, read, and partially update own profile", a
   );
 });
 
-test("Cross-user access to profile, memories, reminders, and routines is denied", async () => {
+test("Cross-user access to profile, memories, reminders, routines, and chats is denied", async () => {
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const past = new Date(Date.now() - 10000);
 
@@ -173,6 +176,20 @@ test("Cross-user access to profile, memories, reminders, and routines is denied"
         userId: BOB_UID,
         content: "The user wants to call me Bhavna",
         source: "assistant",
+        createdAt: past,
+        updatedAt: past,
+      })
+  );
+  await assertSucceeds(
+    bobDb
+      .collection("users")
+      .doc(BOB_UID)
+      .collection("chats")
+      .doc("chat_1")
+      .set({
+        userId: BOB_UID,
+        title: "Private Chat",
+        lastMessagePreview: "Hi",
         createdAt: past,
         updatedAt: past,
       })
@@ -197,9 +214,21 @@ test("Cross-user access to profile, memories, reminders, and routines is denied"
       .doc("mem_1")
       .delete()
   );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("chats").get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(BOB_UID)
+      .collection("chats")
+      .doc("chat_1")
+      .collection("messages")
+      .get()
+  );
 });
 
-test("Owner can CRUD memories, reminders, and routines matching Kotlin payloads", async () => {
+test("Owner can CRUD memories, reminders, routines, and chats matching Kotlin payloads", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = new Date(Date.now() - 10000);
   const updated = new Date(Date.now() - 1000);
@@ -293,4 +322,60 @@ test("Owner can CRUD memories, reminders, and routines matching Kotlin payloads"
     aliceDb.collection("users").doc(ALICE_UID).collection("routines").get()
   );
   await assertSucceeds(routineRef.delete());
+
+  // Chats & Messages
+  const chatRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("chats")
+    .doc("chat_1");
+  await assertSucceeds(
+    chatRef.set({
+      userId: ALICE_UID,
+      title: "Kotlin Help",
+      lastMessagePreview: "How does Compose work?",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("chats").get()
+  );
+  const msgRef = chatRef.collection("messages").doc("msg_1");
+  await assertSucceeds(
+    msgRef.set({
+      userId: ALICE_UID,
+      chatId: "chat_1",
+      role: "user",
+      text: "Explain this screenshot",
+      imageUri: "file:///data/user/0/com.aistudio.bhavna.krmxpt/files/chat_images/img_1.jpg",
+      hasImage: true,
+      deviceActionNote: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(chatRef.collection("messages").get());
+  await assertSucceeds(
+    msgRef.update({
+      text: "Updated prompt",
+      deviceActionNote: "Done",
+      updatedAt: updated,
+    })
+  );
+  // Reject invalid role
+  await assertFails(
+    chatRef.collection("messages").doc("msg_bad").set({
+      userId: ALICE_UID,
+      chatId: "chat_1",
+      role: "system",
+      text: "Bad role",
+      hasImage: false,
+      deviceActionNote: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(msgRef.delete());
+  await assertSucceeds(chatRef.delete());
 });
