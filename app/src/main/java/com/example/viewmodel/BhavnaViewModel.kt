@@ -1,10 +1,10 @@
 package com.example.viewmodel
 
 import android.content.Context
-import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AssistantTurnResult
 import com.example.ai.BhavnaAiService
 import com.example.ai.ImageUtils
 import com.example.data.BhavnaRepository
@@ -37,7 +37,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -82,7 +81,6 @@ class BhavnaViewModel(
 ) : ViewModel() {
 
     private val conversationHistory = mutableListOf<Content>()
-    private var orbLoopRestartJob: Job? = null
     private var orbTurnJob: Job? = null
     private var chatGenerationJob: Job? = null
 
@@ -227,10 +225,14 @@ class BhavnaViewModel(
         }
         viewModelScope.launch {
             voiceEngine.isSpeaking.collect { speakingNow ->
-                if (!speakingNow && _assistantState.value is AssistantState.Speaking) {
-                    _assistantState.value = AssistantState.Idle
-                    if (_continuousOrbActive.value && !_isChatOpen.value && orbTurnJob?.isActive != true) {
-                        scheduleContinuousOrbListening(delayMs = 450L)
+                if (!speakingNow) {
+                    voiceEngine.setProcessingBusy(false)
+                    if (_assistantState.value is AssistantState.Speaking) {
+                        _assistantState.value = if (_continuousOrbActive.value && !_isChatOpen.value) {
+                            AssistantState.Listening
+                        } else {
+                            AssistantState.Idle
+                        }
                     }
                 }
             }
@@ -249,21 +251,23 @@ class BhavnaViewModel(
 
     fun startVoiceCapture() {
         if (BhavnaServiceBridge.isContinuousListening.value) {
-            _bannerMessage.value = "Continuous speech service is actively listening."
+            _bannerMessage.value = "Live background listening is active. Tap Stop to pause."
             return
         }
         if (_assistantState.value is AssistantState.Speaking) {
-            // Voice barge-in / interruption: stop TTS and immediately start listening for follow-up
+            // Natural voice interruption (barge-in): stop speaking and immediately listen
             voiceEngine.stopSpeaking()
+            voiceEngine.setProcessingBusy(false)
             _continuousOrbActive.value = true
-            beginOrbListeningTurn()
+            if (voiceEngine.isListening.value) {
+                _assistantState.value = AssistantState.Listening
+            } else {
+                beginOrbListeningTurn()
+            }
             return
         }
-        if (_assistantState.value is AssistantState.Listening) {
-            _continuousOrbActive.value = false
-            orbLoopRestartJob?.cancel()
-            voiceEngine.stopListening()
-            _assistantState.value = AssistantState.Idle
+        if (_continuousOrbActive.value || voiceEngine.isListening.value) {
+            stopListeningOrSpeaking()
             return
         }
 
@@ -271,62 +275,93 @@ class BhavnaViewModel(
         beginOrbListeningTurn()
     }
 
-    private fun scheduleContinuousOrbListening(delayMs: Long) {
-        orbLoopRestartJob?.cancel()
-        if (!_continuousOrbActive.value || _isChatOpen.value) return
-        orbLoopRestartJob = viewModelScope.launch {
-            delay(delayMs)
-            if (_continuousOrbActive.value && !_isChatOpen.value) {
-                beginOrbListeningTurn()
-            }
-        }
-    }
-
     private fun beginOrbListeningTurn() {
         if (_isChatOpen.value || BhavnaServiceBridge.isContinuousListening.value) return
-        val activeLanguage = uiState.value.profile.resolvedLanguage
         _assistantState.value = AssistantState.Listening
-        voiceEngine.startListening(
-            language = activeLanguage,
-            onResult = { spokenText ->
-                sendPrompt(spokenText)
-            },
-            onError = { message ->
-                if (!_continuousOrbActive.value || message.contains("permission", ignoreCase = true) ||
-                    message.contains("unavailable", ignoreCase = true)
-                ) {
-                    _continuousOrbActive.value = false
-                    _assistantState.value = AssistantState.Error(message)
+        voiceEngine.startContinuousAudioCapture(
+            singleShot = false,
+            onSpeechStarted = {
+                if (_continuousOrbActive.value && orbTurnJob?.isActive != true && !voiceEngine.isSpeaking.value) {
+                    _assistantState.value = AssistantState.Listening
                 }
             },
-            onErrorCode = { code ->
-                if (!_continuousOrbActive.value) return@startListening
-                when (code) {
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        _continuousOrbActive.value = false
-                        _assistantState.value = AssistantState.Error("Microphone permission is required.")
+            onSpeechCaptured = { wavBytes ->
+                if (_continuousOrbActive.value && !_isChatOpen.value) {
+                    processOrbAudioTurn(wavBytes)
+                }
+            },
+            onError = { message ->
+                _continuousOrbActive.value = false
+                voiceEngine.setProcessingBusy(false)
+                _assistantState.value = AssistantState.Error(message)
+            }
+        )
+    }
+
+    private fun processOrbAudioTurn(audioWavBytes: ByteArray) {
+        if (orbTurnJob?.isActive == true) return
+        val snapshot = uiState.value
+        voiceEngine.setProcessingBusy(true)
+        orbTurnJob = viewModelScope.launch {
+            _assistantState.value = AssistantState.Thinking
+            try {
+                val result = aiService.askBhavnaWithAudio(
+                    audioWavBytes = audioWavBytes,
+                    profile = snapshot.profile,
+                    memories = snapshot.memories,
+                    reminders = snapshot.reminders,
+                    routines = snapshot.routines,
+                    history = conversationHistory.toList(),
+                    chatMode = false,
+                    onPartialUpdate = { partial ->
+                        _assistantState.value = AssistantState.Streaming(partial)
                     }
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        scheduleContinuousOrbListening(delayMs = 500L)
+                )
+                if (result.isUnclearAudio) {
+                    // Ignore ambient noise/silence completely without error sound or filler speech
+                    _assistantState.value = if (_continuousOrbActive.value) {
+                        AssistantState.Listening
+                    } else {
+                        AssistantState.Idle
                     }
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                    SpeechRecognizer.ERROR_CLIENT -> {
-                        scheduleContinuousOrbListening(delayMs = 900L)
-                    }
-                    else -> {
-                        scheduleContinuousOrbListening(delayMs = 1500L)
+                    return@launch
+                }
+                val promptLabel = result.userTranscript.ifBlank { "[Voice]" }
+                applyAssistantResultForOrb(promptLabel, result, snapshot)
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Bhavna AI audio turn timed out", e)
+                _assistantState.value = AssistantState.Error(
+                    "Bhavna took too long to reply. Please speak again."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Bhavna AI audio turn failed", e)
+                _assistantState.value = AssistantState.Error(
+                    e.localizedMessage ?: "Bhavna could not process your voice."
+                )
+            } finally {
+                if (!voiceEngine.isSpeaking.value) {
+                    voiceEngine.setProcessingBusy(false)
+                    if (_assistantState.value is AssistantState.Thinking ||
+                        _assistantState.value is AssistantState.Streaming
+                    ) {
+                        _assistantState.value = if (_continuousOrbActive.value && !_isChatOpen.value) {
+                            AssistantState.Listening
+                        } else {
+                            AssistantState.Idle
+                        }
                     }
                 }
             }
-        )
+        }
     }
 
     fun stopListeningOrSpeaking(context: Context? = null) {
         _continuousOrbActive.value = false
         _isChatMicListening.value = false
-        orbLoopRestartJob?.cancel()
         orbTurnJob?.cancel()
+        voiceEngine.setProcessingBusy(false)
         voiceEngine.cancelListening()
         voiceEngine.stopSpeaking()
         _assistantState.value = AssistantState.Idle
@@ -340,8 +375,8 @@ class BhavnaViewModel(
         if (prompt.isEmpty()) return
 
         val snapshot = uiState.value
-        orbLoopRestartJob?.cancel()
         orbTurnJob?.cancel()
+        voiceEngine.setProcessingBusy(true)
         orbTurnJob = viewModelScope.launch {
             _assistantState.value = AssistantState.Thinking
             try {
@@ -357,69 +392,7 @@ class BhavnaViewModel(
                         _assistantState.value = AssistantState.Streaming(partial)
                     }
                 )
-
-                var actionNote = ""
-                var finalReply = result.reply
-                if (result.deviceAction.type != DeviceActionType.NONE) {
-                    val actionResult = deviceController.execute(result.deviceAction, snapshot.profile)
-                    actionNote = actionResult.statusMessage
-                    when (actionResult.requiredPermission) {
-                        RequiredSystemPermission.ACCESSIBILITY_SCREEN_CONTROL -> {
-                            _pendingPermissionPrompt.value = PermissionRequestTarget.ACCESSIBILITY_SCREEN_CONTROL
-                        }
-                        RequiredSystemPermission.NOTIFICATION_ACCESS -> {
-                            _pendingPermissionPrompt.value = PermissionRequestTarget.NOTIFICATION_ACCESS
-                        }
-                        RequiredSystemPermission.NONE -> Unit
-                    }
-                    if (!actionResult.executed && actionResult.statusMessage.isNotBlank()) {
-                        finalReply = actionResult.statusMessage
-                    } else if (actionResult.executed &&
-                        (result.deviceAction.type == DeviceActionType.READ_SCREEN ||
-                            result.deviceAction.type == DeviceActionType.READ_NOTIFICATIONS)
-                    ) {
-                        finalReply = actionResult.statusMessage
-                    }
-                }
-
-                conversationHistory.add(content("user") { text(prompt) })
-                conversationHistory.add(content("model") { text(finalReply) })
-                if (conversationHistory.size > 20) {
-                    repeat(2) { conversationHistory.removeAt(0) }
-                }
-
-                result.memoriesToSave.forEach { fact ->
-                    repository.addMemory(fact, source = "assistant")
-                }
-                result.remindersToAdd.forEach { (title, timeLabel) ->
-                    repository.addReminder(title, timeLabel)
-                }
-                result.routineToAdd?.let { (title, steps) ->
-                    repository.addRoutine(title, steps)
-                }
-
-                _lastTurn.value = ConversationTurn(
-                    userPrompt = prompt,
-                    assistantReply = finalReply,
-                    savedMemories = result.memoriesToSave,
-                    addedReminders = result.remindersToAdd.map { it.first },
-                    deviceActionNote = actionNote
-                )
-
-                if (!snapshot.ttsMuted && voiceEngine.isTtsReady()) {
-                    _assistantState.value = AssistantState.Speaking(finalReply)
-                    voiceEngine.speak(
-                        text = finalReply,
-                        voiceOption = snapshot.profile.resolvedVoice,
-                        muted = false,
-                        language = snapshot.profile.resolvedLanguage
-                    )
-                } else {
-                    _assistantState.value = AssistantState.Idle
-                    if (_continuousOrbActive.value && !_isChatOpen.value) {
-                        scheduleContinuousOrbListening(delayMs = 550L)
-                    }
-                }
+                applyAssistantResultForOrb(prompt, result, snapshot)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Bhavna AI timed out", e)
                 _assistantState.value = AssistantState.Error(
@@ -432,6 +405,91 @@ class BhavnaViewModel(
                 _assistantState.value = AssistantState.Error(
                     e.localizedMessage ?: "Bhavna could not complete your request."
                 )
+            } finally {
+                if (!voiceEngine.isSpeaking.value) {
+                    voiceEngine.setProcessingBusy(false)
+                    if (_assistantState.value is AssistantState.Thinking ||
+                        _assistantState.value is AssistantState.Streaming
+                    ) {
+                        _assistantState.value = if (_continuousOrbActive.value && !_isChatOpen.value) {
+                            AssistantState.Listening
+                        } else {
+                            AssistantState.Idle
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun applyAssistantResultForOrb(
+        userPromptText: String,
+        result: AssistantTurnResult,
+        snapshot: BhavnaUiState
+    ) {
+        var actionNote = ""
+        var finalReply = result.reply
+        if (result.deviceAction.type != DeviceActionType.NONE) {
+            val actionResult = deviceController.execute(result.deviceAction, snapshot.profile)
+            actionNote = actionResult.statusMessage
+            when (actionResult.requiredPermission) {
+                RequiredSystemPermission.ACCESSIBILITY_SCREEN_CONTROL -> {
+                    _pendingPermissionPrompt.value = PermissionRequestTarget.ACCESSIBILITY_SCREEN_CONTROL
+                }
+                RequiredSystemPermission.NOTIFICATION_ACCESS -> {
+                    _pendingPermissionPrompt.value = PermissionRequestTarget.NOTIFICATION_ACCESS
+                }
+                RequiredSystemPermission.NONE -> Unit
+            }
+            if (!actionResult.executed && actionResult.statusMessage.isNotBlank()) {
+                finalReply = actionResult.statusMessage
+            } else if (actionResult.executed &&
+                (result.deviceAction.type == DeviceActionType.READ_SCREEN ||
+                    result.deviceAction.type == DeviceActionType.READ_NOTIFICATIONS)
+            ) {
+                finalReply = actionResult.statusMessage
+            } else if (actionResult.executed && finalReply.isBlank()) {
+                finalReply = actionResult.statusMessage
+            }
+        }
+
+        conversationHistory.add(content("user") { text(userPromptText) })
+        conversationHistory.add(content("model") { text(finalReply) })
+        if (conversationHistory.size > 20) {
+            repeat(2) { conversationHistory.removeAt(0) }
+        }
+
+        result.memoriesToSave.forEach { fact ->
+            repository.addMemory(fact, source = "assistant")
+        }
+        result.remindersToAdd.forEach { (title, timeLabel) ->
+            repository.addReminder(title, timeLabel)
+        }
+        result.routineToAdd?.let { (title, steps) ->
+            repository.addRoutine(title, steps)
+        }
+
+        _lastTurn.value = ConversationTurn(
+            userPrompt = userPromptText,
+            assistantReply = finalReply,
+            savedMemories = result.memoriesToSave,
+            addedReminders = result.remindersToAdd.map { it.first },
+            deviceActionNote = actionNote
+        )
+
+        if (!snapshot.ttsMuted && voiceEngine.isTtsReady() && finalReply.isNotBlank()) {
+            _assistantState.value = AssistantState.Speaking(finalReply)
+            voiceEngine.speak(
+                text = finalReply,
+                voiceOption = snapshot.profile.resolvedVoice,
+                muted = false,
+                language = snapshot.profile.resolvedLanguage
+            )
+        } else {
+            _assistantState.value = if (_continuousOrbActive.value && !_isChatOpen.value) {
+                AssistantState.Listening
+            } else {
+                AssistantState.Idle
             }
         }
     }
@@ -440,7 +498,8 @@ class BhavnaViewModel(
 
     fun openChat() {
         _continuousOrbActive.value = false
-        orbLoopRestartJob?.cancel()
+        orbTurnJob?.cancel()
+        voiceEngine.setProcessingBusy(false)
         voiceEngine.cancelListening()
         voiceEngine.stopSpeaking()
         _assistantState.value = AssistantState.Idle
@@ -520,21 +579,125 @@ class BhavnaViewModel(
             voiceEngine.stopListening()
             return
         }
-        val activeLanguage = uiState.value.profile.resolvedLanguage
         _isChatMicListening.value = true
-        voiceEngine.startListening(
-            language = activeLanguage,
-            onResult = { spokenText ->
+        voiceEngine.startContinuousAudioCapture(
+            singleShot = true,
+            onSpeechCaptured = { wavBytes ->
                 _isChatMicListening.value = false
-                if (spokenText.isNotBlank()) {
-                    sendChatMessage(context, spokenText, speakReply = true)
-                }
+                sendChatAudioMessage(context, wavBytes)
             },
             onError = { message ->
                 _isChatMicListening.value = false
                 _bannerMessage.value = message
             }
         )
+    }
+
+    private fun sendChatAudioMessage(context: Context, audioWavBytes: ByteArray) {
+        if (_isGeneratingChatReply.value) return
+        chatGenerationJob?.cancel()
+        chatGenerationJob = viewModelScope.launch {
+            _isGeneratingChatReply.value = true
+            _streamingChatReply.value = ""
+            var ensuredChatId = _activeChatId.value
+            try {
+                val existingHistory = if (ensuredChatId.isNotBlank()) {
+                    chatMessages.value.takeLast(16).map { msg ->
+                        content(if (msg.role == "model") "model" else "user") {
+                            text(msg.text.ifBlank { "[Image attachment]" })
+                        }
+                    }
+                } else emptyList()
+
+                val snapshot = uiState.value
+                val result = aiService.askBhavnaWithAudio(
+                    audioWavBytes = audioWavBytes,
+                    profile = snapshot.profile,
+                    memories = snapshot.memories,
+                    reminders = snapshot.reminders,
+                    routines = snapshot.routines,
+                    history = existingHistory,
+                    chatMode = true,
+                    onPartialUpdate = { partial ->
+                        _streamingChatReply.value = partial
+                    }
+                )
+
+                if (result.isUnclearAudio) {
+                    return@launch
+                }
+
+                val transcript = result.userTranscript.ifBlank { "[Voice message]" }
+                if (ensuredChatId.isBlank()) {
+                    val created = repository.createChatSession(transcript.take(48), transcript)
+                    ensuredChatId = created.getOrThrow()
+                    _activeChatId.value = ensuredChatId
+                    localPrefs.setActiveChatId(ensuredChatId)
+                }
+
+                repository.addChatMessage(
+                    chatId = ensuredChatId,
+                    role = "user",
+                    text = transcript
+                ).getOrThrow()
+
+                var actionNote = ""
+                var finalReply = result.reply
+                if (result.deviceAction.type != DeviceActionType.NONE) {
+                    val actionResult = deviceController.execute(result.deviceAction, snapshot.profile)
+                    actionNote = actionResult.statusMessage
+                    when (actionResult.requiredPermission) {
+                        RequiredSystemPermission.ACCESSIBILITY_SCREEN_CONTROL -> {
+                            _pendingPermissionPrompt.value = PermissionRequestTarget.ACCESSIBILITY_SCREEN_CONTROL
+                        }
+                        RequiredSystemPermission.NOTIFICATION_ACCESS -> {
+                            _pendingPermissionPrompt.value = PermissionRequestTarget.NOTIFICATION_ACCESS
+                        }
+                        RequiredSystemPermission.NONE -> Unit
+                    }
+                    if (!actionResult.executed && actionResult.statusMessage.isNotBlank()) {
+                        finalReply = "$finalReply\n\n> ${actionResult.statusMessage}"
+                    } else if (actionResult.executed &&
+                        (result.deviceAction.type == DeviceActionType.READ_SCREEN ||
+                            result.deviceAction.type == DeviceActionType.READ_NOTIFICATIONS)
+                    ) {
+                        finalReply = actionResult.statusMessage
+                    }
+                }
+
+                repository.addChatMessage(
+                    chatId = ensuredChatId,
+                    role = "model",
+                    text = finalReply,
+                    deviceActionNote = actionNote
+                )
+                repository.updateChatSessionMeta(
+                    chatId = ensuredChatId,
+                    preview = finalReply.take(160)
+                )
+
+                result.memoriesToSave.forEach { fact -> repository.addMemory(fact, source = "assistant") }
+                result.remindersToAdd.forEach { (title, timeLabel) -> repository.addReminder(title, timeLabel) }
+                result.routineToAdd?.let { (title, steps) -> repository.addRoutine(title, steps) }
+
+                if (!snapshot.ttsMuted && voiceEngine.isTtsReady() && finalReply.isNotBlank()) {
+                    voiceEngine.speak(
+                        text = finalReply,
+                        voiceOption = snapshot.profile.resolvedVoice,
+                        muted = false,
+                        language = snapshot.profile.resolvedLanguage
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Chat audio message failed", e)
+                _bannerMessage.value = e.localizedMessage ?: "Bhavna could not process voice."
+            } finally {
+                _isGeneratingChatReply.value = false
+                _streamingChatReply.value = ""
+            }
+        }
     }
 
     fun sendChatMessage(
@@ -804,7 +967,8 @@ class BhavnaViewModel(
         viewModelScope.launch {
             if (enabled) {
                 _continuousOrbActive.value = false
-                orbLoopRestartJob?.cancel()
+                orbTurnJob?.cancel()
+                voiceEngine.setProcessingBusy(false)
                 voiceEngine.cancelListening()
                 _assistantState.value = AssistantState.Idle
             }

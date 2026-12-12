@@ -162,6 +162,15 @@ class FloatingPanelManager(
                 elevation = dp(8).toFloat()
             }
 
+            val openBtn = createCompactActionChip(
+                label = "Open",
+                bgColor = Color.parseColor("#382CE69B"),
+                textColor = Color.parseColor("#D8FFF0"),
+                dp = ::dp
+            ) {
+                collapseMenu()
+                onOpenApp()
+            }
             val muteBtn = createCompactActionChip(
                 label = if (muted) "Unmute" else "Mute",
                 bgColor = Color.parseColor("#24FFFFFF"),
@@ -197,9 +206,10 @@ class FloatingPanelManager(
                 onClosePanel()
             }
 
-            listOf(muteBtn, minBtn, stopBtn).forEach { chip ->
-                (chip.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+            listOf(openBtn, muteBtn, minBtn, stopBtn).forEach { chip ->
+                (chip.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
             }
+            menuPill.addView(openBtn)
             menuPill.addView(muteBtn)
             menuPill.addView(minBtn)
             menuPill.addView(stopBtn)

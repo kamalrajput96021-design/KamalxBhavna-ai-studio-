@@ -1,15 +1,19 @@
 package com.example.device
 
 import android.accessibilityservice.AccessibilityService
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
+import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import com.example.model.DeviceActionCommand
 import com.example.model.DeviceActionType
 import com.example.model.UserProfile
@@ -47,6 +51,7 @@ class DeviceController(private val context: Context) {
             DeviceActionType.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE, "Volume increased.")
             DeviceActionType.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER, "Volume decreased.")
             DeviceActionType.VOLUME_MUTE -> adjustVolume(AudioManager.ADJUST_MUTE, "Media volume muted.")
+            DeviceActionType.VOLUME_MAX -> setVolumeMax()
             DeviceActionType.OPEN_WIFI_SETTINGS -> openSettings(
                 primaryAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS,
                 fallbackAction = Settings.ACTION_WIFI_SETTINGS,
@@ -62,12 +67,25 @@ class DeviceController(private val context: Context) {
                 fallbackAction = Settings.ACTION_SETTINGS,
                 label = "Display settings"
             )
+            DeviceActionType.OPEN_SOUND_SETTINGS -> openSettings(
+                primaryAction = Settings.ACTION_SOUND_SETTINGS,
+                fallbackAction = Settings.ACTION_SETTINGS,
+                label = "Sound settings"
+            )
             DeviceActionType.OPEN_SETTINGS -> openSettings(
                 primaryAction = Settings.ACTION_SETTINGS,
                 fallbackAction = Settings.ACTION_SETTINGS,
                 label = "Device Settings"
             )
-            DeviceActionType.READ_NOTIFICATIONS -> readNotifications(profile)
+            DeviceActionType.READ_NOTIFICATIONS -> readNotifications()
+            DeviceActionType.WEB_SEARCH -> performWebSearch(command.target)
+            DeviceActionType.YOUTUBE_SEARCH -> performYouTubeSearch(command.target)
+            DeviceActionType.DIAL_NUMBER -> dialNumberOrOpenDialer(command.target)
+            DeviceActionType.SET_ALARM -> setAlarm(command.target)
+            DeviceActionType.SET_TIMER -> setTimer(command.target)
+            DeviceActionType.MEDIA_PLAY_PAUSE -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Toggled media playback.")
+            DeviceActionType.MEDIA_NEXT -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "Skipped to next track.")
+            DeviceActionType.MEDIA_PREVIOUS -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Went to previous track.")
             DeviceActionType.NAVIGATE_BACK,
             DeviceActionType.NAVIGATE_HOME,
             DeviceActionType.OPEN_RECENTS,
@@ -77,35 +95,19 @@ class DeviceController(private val context: Context) {
             DeviceActionType.SCROLL_UP,
             DeviceActionType.TAP_TEXT,
             DeviceActionType.TYPE_TEXT,
-            DeviceActionType.READ_SCREEN -> executeAccessibilityAction(command, profile)
+            DeviceActionType.READ_SCREEN,
+            DeviceActionType.TAKE_SCREENSHOT,
+            DeviceActionType.LOCK_SCREEN -> executeAccessibilityAction(command)
             DeviceActionType.NONE -> DeviceActionResult(false, "")
         }
     }
 
-    private fun executeAccessibilityAction(
-        command: DeviceActionCommand,
-        profile: UserProfile
-    ): DeviceActionResult {
-        if (command.type == DeviceActionType.READ_SCREEN && !profile.screenReadingEnabled) {
-            return DeviceActionResult(
-                executed = false,
-                statusMessage = "Screen reading is off. Enable it in the menu and grant Accessibility permission.",
-                requiredPermission = RequiredSystemPermission.ACCESSIBILITY_SCREEN_CONTROL
-            )
-        }
-        if (command.type != DeviceActionType.READ_SCREEN && !profile.screenControlEnabled) {
-            return DeviceActionResult(
-                executed = false,
-                statusMessage = "Screen control is off. Enable it in the menu and allow Accessibility permission.",
-                requiredPermission = RequiredSystemPermission.ACCESSIBILITY_SCREEN_CONTROL
-            )
-        }
-
+    private fun executeAccessibilityAction(command: DeviceActionCommand): DeviceActionResult {
         val service = BhavnaAccessibilityService.currentInstance()
         if (service == null || !BhavnaAccessibilityService.isAccessibilityEnabled(context)) {
             return DeviceActionResult(
                 executed = false,
-                statusMessage = "Accessibility permission is required to control or read your screen. Please enable Bhavna in Accessibility settings.",
+                statusMessage = "Accessibility permission is needed for screen control. Please allow Bhavna in Accessibility settings.",
                 requiredPermission = RequiredSystemPermission.ACCESSIBILITY_SCREEN_CONTROL
             )
         }
@@ -131,6 +133,14 @@ class DeviceController(private val context: Context) {
                 val ok = service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                 DeviceActionResult(ok, if (ok) "Opened Quick Settings." else "Could not open Quick Settings.")
             }
+            DeviceActionType.TAKE_SCREENSHOT -> service.takeScreenshotAction().fold(
+                onSuccess = { DeviceActionResult(true, it) },
+                onFailure = { DeviceActionResult(false, it.message ?: "Screenshot failed.") }
+            )
+            DeviceActionType.LOCK_SCREEN -> service.lockScreenAction().fold(
+                onSuccess = { DeviceActionResult(true, it) },
+                onFailure = { DeviceActionResult(false, it.message ?: "Lock screen failed.") }
+            )
             DeviceActionType.SCROLL_DOWN -> service.scrollScreen(forward = true).fold(
                 onSuccess = { DeviceActionResult(true, it) },
                 onFailure = { DeviceActionResult(false, it.message ?: "Scroll failed.") }
@@ -155,10 +165,8 @@ class DeviceController(private val context: Context) {
         }
     }
 
-    private fun readNotifications(profile: UserProfile): DeviceActionResult {
-        if (!profile.notificationAccessEnabled ||
-            !BhavnaNotificationListenerService.isNotificationAccessEnabled(context)
-        ) {
+    private fun readNotifications(): DeviceActionResult {
+        if (!BhavnaNotificationListenerService.isNotificationAccessEnabled(context)) {
             return DeviceActionResult(
                 executed = false,
                 statusMessage = "Notification access permission is required to read your notifications.",
@@ -176,6 +184,144 @@ class DeviceController(private val context: Context) {
             DeviceActionResult(true, "You have no active notifications right now.")
         } else {
             DeviceActionResult(true, "Recent notifications: ${items.joinToString("; ")}")
+        }
+    }
+
+    private fun performWebSearch(rawQuery: String): DeviceActionResult {
+        val query = rawQuery.trim()
+        if (query.isEmpty()) {
+            return openAppByName("Chrome")
+        }
+        val webSearchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+            putExtra(SearchManager.QUERY, query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val browserFallback = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        return try {
+            context.startActivity(webSearchIntent)
+            DeviceActionResult(true, "Searching Google for '$query'.")
+        } catch (_: Exception) {
+            try {
+                context.startActivity(browserFallback)
+                DeviceActionResult(true, "Searching Google for '$query'.")
+            } catch (e: Exception) {
+                Log.e(TAG, "Web search failed", e)
+                DeviceActionResult(false, "Could not launch web search.")
+            }
+        }
+    }
+
+    private fun performYouTubeSearch(rawQuery: String): DeviceActionResult {
+        val query = rawQuery.trim()
+        if (query.isEmpty()) {
+            return openAppByName("YouTube")
+        }
+        val appSearch = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra("query", query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webFallback = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        return try {
+            context.startActivity(appSearch)
+            DeviceActionResult(true, "Searching YouTube for '$query'.")
+        } catch (_: Exception) {
+            try {
+                context.startActivity(webFallback)
+                DeviceActionResult(true, "Opened YouTube search for '$query'.")
+            } catch (e: Exception) {
+                Log.e(TAG, "YouTube search failed", e)
+                DeviceActionResult(false, "Could not open YouTube search.")
+            }
+        }
+    }
+
+    private fun dialNumberOrOpenDialer(rawTarget: String): DeviceActionResult {
+        val target = rawTarget.trim()
+        val digits = target.replace(Regex("[^+0-9*#]"), "")
+        return try {
+            if (digits.length >= 3) {
+                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(dialIntent)
+                DeviceActionResult(true, "Opening dialer for $digits.")
+            } else {
+                val dialerResult = openAppByName("Phone")
+                if (dialerResult.executed) {
+                    DeviceActionResult(true, "Opened Phone dialer.")
+                } else {
+                    val dialIntent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(dialIntent)
+                    DeviceActionResult(true, "Opened Phone dialer.")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed opening dialer", e)
+            DeviceActionResult(false, "Could not open phone dialer.")
+        }
+    }
+
+    private fun setAlarm(rawTarget: String): DeviceActionResult {
+        val parts = rawTarget.split("|", limit = 2)
+        val timePart = parts.getOrNull(0)?.trim().orEmpty()
+        val label = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Bhavna Alarm" }
+        val hm = timePart.split(":")
+        val hour = hm.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 7
+        val minute = hm.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            DeviceActionResult(true, String.format("Alarm set for %02d:%02d.", hour, minute))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed setting alarm", e)
+            DeviceActionResult(false, "No Clock app available to set an alarm.")
+        }
+    }
+
+    private fun setTimer(rawTarget: String): DeviceActionResult {
+        val parts = rawTarget.split("|", limit = 2)
+        val seconds = parts.getOrNull(0)?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 60
+        val label = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Bhavna Timer" }
+
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            DeviceActionResult(true, "Timer set for $seconds seconds.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed setting timer", e)
+            DeviceActionResult(false, "No Clock app available to set a timer.")
+        }
+    }
+
+    private fun dispatchMediaKey(keyCode: Int, successMsg: String): DeviceActionResult {
+        return try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            DeviceActionResult(true, successMsg)
+        } catch (e: Exception) {
+            Log.e(TAG, "Media key dispatch failed", e)
+            DeviceActionResult(false, "Could not control media playback.")
         }
     }
 
@@ -266,6 +412,18 @@ class DeviceController(private val context: Context) {
         }
     }
 
+    private fun setVolumeMax(): DeviceActionResult {
+        return try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, max, AudioManager.FLAG_SHOW_UI)
+            DeviceActionResult(true, "Media volume set to maximum.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Max volume failed", e)
+            DeviceActionResult(false, "Could not change volume.")
+        }
+    }
+
     private fun openSettings(primaryAction: String, fallbackAction: String, label: String): DeviceActionResult {
         return try {
             val intent = Intent(primaryAction).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -288,8 +446,15 @@ class DeviceController(private val context: Context) {
     companion object {
         private val APP_ALIASES = mapOf(
             "youtube" to listOf("youtube"),
+            "yt" to listOf("youtube"),
             "whatsapp" to listOf("whatsapp"),
+            "wa" to listOf("whatsapp"),
+            "instagram" to listOf("instagram"),
+            "insta" to listOf("instagram"),
+            "facebook" to listOf("facebook"),
+            "fb" to listOf("facebook"),
             "chrome" to listOf("chrome", "browser"),
+            "google" to listOf("google", "chrome"),
             "camera" to listOf("camera"),
             "settings" to listOf("settings", "setting"),
             "maps" to listOf("maps", "googlemaps"),
@@ -302,9 +467,17 @@ class DeviceController(private val context: Context) {
             "gmail" to listOf("gmail", "mail"),
             "phone" to listOf("phone", "dialer", "contacts"),
             "dialer" to listOf("phone", "dialer"),
+            "call" to listOf("phone", "dialer"),
             "messages" to listOf("messages", "messaging", "sms"),
+            "sms" to listOf("messages", "messaging", "sms"),
             "calendar" to listOf("calendar"),
-            "files" to listOf("files", "filemanager")
+            "files" to listOf("files", "filemanager"),
+            "spotify" to listOf("spotify"),
+            "telegram" to listOf("telegram"),
+            "snapchat" to listOf("snapchat"),
+            "paytm" to listOf("paytm"),
+            "phonepe" to listOf("phonepe"),
+            "gpay" to listOf("gpay", "googlepay", "paisa")
         )
     }
 }

@@ -1,7 +1,13 @@
 package com.example.voice
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -11,20 +17,45 @@ import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.example.model.BhavnaLanguage
 import com.example.model.VoiceOption
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.max
+import kotlin.math.sqrt
 
 private const val TAG = "VoiceEngine"
+private const val SAMPLE_RATE = 16000
+private const val FRAME_SAMPLES = 320 // 20ms at 16kHz
+private const val PRE_ROLL_FRAMES = 20 // 400ms pre-roll
+private const val SILENCE_END_FRAMES = 45 // 900ms natural pause after speaking
+private const val MIN_VOICED_FRAMES = 10 // 200ms minimum real speech
+private const val MAX_CAPTURE_FRAMES = 1100 // 22s safety cap
 
 class VoiceEngine(context: Context) {
 
     private val appContext = context.applicationContext
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+
+    private var audioCaptureJob: Job? = null
+    @Volatile
+    private var processingBusy = false
+    @Volatile
+    private var resumeCaptureAfterMs = 0L
 
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
@@ -52,15 +83,18 @@ class VoiceEngine(context: Context) {
                     }
 
                     override fun onDone(utteranceId: String?) {
+                        resumeCaptureAfterMs = System.currentTimeMillis() + 340L
                         _isSpeaking.value = false
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        resumeCaptureAfterMs = System.currentTimeMillis() + 250L
                         _isSpeaking.value = false
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
+                        resumeCaptureAfterMs = System.currentTimeMillis() + 250L
                         _isSpeaking.value = false
                     }
                 })
@@ -68,19 +102,262 @@ class VoiceEngine(context: Context) {
         }
     }
 
-    fun isSpeechRecognitionAvailable(): Boolean =
-        SpeechRecognizer.isRecognitionAvailable(appContext)
+    fun isSpeechRecognitionAvailable(): Boolean = true
 
     fun isTtsReady(): Boolean = ttsReady
 
+    fun setProcessingBusy(busy: Boolean) {
+        processingBusy = busy
+        if (!busy && !_isSpeaking.value) {
+            resumeCaptureAfterMs = System.currentTimeMillis() + 180L
+        }
+    }
+
+    /**
+     * Continuous zero-beep voice listener powered by AudioRecord + adaptive VAD.
+     * Never plays Android's SpeechRecognizer chime ("khanan khanan") and automatically
+     * pauses listening while Bhavna is thinking or speaking so she never echoes herself.
+     */
+    @SuppressLint("MissingPermission")
+    fun startContinuousAudioCapture(
+        singleShot: Boolean = false,
+        onSpeechStarted: () -> Unit = {},
+        onSpeechCaptured: (ByteArray) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        stopContinuousAudioCapture()
+        stopSpeaking()
+        processingBusy = false
+        resumeCaptureAfterMs = 0L
+        _partialTranscript.value = ""
+        _isListening.value = true
+
+        audioCaptureJob = engineScope.launch(Dispatchers.IO) {
+            var recorder: AudioRecord? = null
+            var echoCanceler: AcousticEchoCanceler? = null
+            var noiseSuppressor: NoiseSuppressor? = null
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) {
+                    withContext(Dispatchers.Main) {
+                        _isListening.value = false
+                        onError("Microphone buffer could not initialize on this device.")
+                    }
+                    return@launch
+                }
+                val bufferBytes = max(minBuf, FRAME_SAMPLES * 2 * 8)
+
+                recorder = createAudioRecord(bufferBytes)
+                if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    recorder?.release()
+                    withContext(Dispatchers.Main) {
+                        _isListening.value = false
+                        onError("Microphone permission is required or mic is busy in another app.")
+                    }
+                    return@launch
+                }
+
+                val sessionId = recorder.audioSessionId
+                if (AcousticEchoCanceler.isAvailable()) {
+                    echoCanceler = runCatching {
+                        AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                    }.getOrNull()
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = runCatching {
+                        NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                    }.getOrNull()
+                }
+
+                recorder.startRecording()
+                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    withContext(Dispatchers.Main) {
+                        _isListening.value = false
+                        onError("Could not start microphone capture.")
+                    }
+                    return@launch
+                }
+
+                val frameShorts = ShortArray(FRAME_SAMPLES)
+                val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 2)
+                var pcmOut = ByteArrayOutputStream()
+                var capturing = false
+                var speechConfirmFrames = 0
+                var voicedFrames = 0
+                var totalCapturedFrames = 0
+                var silenceFrames = 0
+                var noiseFloor = 260.0
+                var calibrationFrames = 0
+
+                while (isActive) {
+                    val readCount = recorder.read(frameShorts, 0, FRAME_SAMPLES)
+                    if (readCount <= 0) {
+                        if (readCount == AudioRecord.ERROR_INVALID_OPERATION ||
+                            readCount == AudioRecord.ERROR_DEAD_OBJECT
+                        ) {
+                            break
+                        }
+                        continue
+                    }
+
+                    val now = System.currentTimeMillis()
+                    if (processingBusy || _isSpeaking.value || now < resumeCaptureAfterMs) {
+                        if (capturing) {
+                            capturing = false
+                            pcmOut.reset()
+                        }
+                        speechConfirmFrames = 0
+                        voicedFrames = 0
+                        totalCapturedFrames = 0
+                        silenceFrames = 0
+                        preRoll.clear()
+                        _audioLevel.value = 0f
+                        continue
+                    }
+
+                    val rms = computeRms(frameShorts, readCount)
+                    val levelNormalized = ((rms - 120.0) / 3200.0).toFloat().coerceIn(0.04f, 1f)
+                    _audioLevel.value = if (capturing) max(levelNormalized, 0.18f) else levelNormalized * 0.45f
+
+                    val frameBytes = shortsToLittleEndianBytes(frameShorts, readCount)
+
+                    if (!capturing) {
+                        if (calibrationFrames < 12) {
+                            noiseFloor = (noiseFloor * 0.75) + (rms * 0.25)
+                            calibrationFrames++
+                        } else if (rms < noiseFloor * 2.0) {
+                            noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
+                        }
+
+                        if (preRoll.size >= PRE_ROLL_FRAMES) {
+                            preRoll.removeFirst()
+                        }
+                        preRoll.addLast(frameBytes)
+
+                        val startThreshold = max(420.0, noiseFloor * 2.55)
+                        if (rms >= startThreshold) {
+                            speechConfirmFrames++
+                            if (speechConfirmFrames >= 4) {
+                                capturing = true
+                                pcmOut = ByteArrayOutputStream()
+                                for (p in preRoll) {
+                                    pcmOut.write(p)
+                                }
+                                preRoll.clear()
+                                voicedFrames = speechConfirmFrames
+                                totalCapturedFrames = speechConfirmFrames
+                                silenceFrames = 0
+                                speechConfirmFrames = 0
+                                withContext(Dispatchers.Main) {
+                                    onSpeechStarted()
+                                }
+                            }
+                        } else {
+                            speechConfirmFrames = 0
+                        }
+                    } else {
+                        pcmOut.write(frameBytes)
+                        totalCapturedFrames++
+
+                        val sustainThreshold = max(300.0, noiseFloor * 1.85)
+                        if (rms >= sustainThreshold) {
+                            voicedFrames++
+                            silenceFrames = 0
+                        } else {
+                            silenceFrames++
+                        }
+
+                        if (silenceFrames >= SILENCE_END_FRAMES || totalCapturedFrames >= MAX_CAPTURE_FRAMES) {
+                            val rawPcm = pcmOut.toByteArray()
+                            val hadEnoughVoice = voicedFrames >= MIN_VOICED_FRAMES
+                            capturing = false
+                            pcmOut.reset()
+                            speechConfirmFrames = 0
+                            voicedFrames = 0
+                            totalCapturedFrames = 0
+                            silenceFrames = 0
+                            _audioLevel.value = 0f
+
+                            if (hadEnoughVoice && rawPcm.isNotEmpty()) {
+                                val wavBytes = encodePcm16ToWav(rawPcm, SAMPLE_RATE)
+                                withContext(Dispatchers.Main) {
+                                    onSpeechCaptured(wavBytes)
+                                }
+                                if (singleShot) {
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Continuous AudioRecord loop error", e)
+                withContext(Dispatchers.Main) {
+                    onError("Microphone capture stopped: ${e.localizedMessage ?: "error"}")
+                }
+            } finally {
+                _audioLevel.value = 0f
+                _isListening.value = false
+                runCatching { echoCanceler?.release() }
+                runCatching { noiseSuppressor?.release() }
+                runCatching {
+                    if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        recorder.stop()
+                    }
+                }
+                runCatching { recorder?.release() }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecord(bufferBytes: Int): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes
+                )
+            }.getOrNull()
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                return candidate
+            }
+            candidate?.release()
+        }
+        return null
+    }
+
+    fun stopContinuousAudioCapture() {
+        audioCaptureJob?.cancel()
+        audioCaptureJob = null
+        processingBusy = false
+        _audioLevel.value = 0f
+        _isListening.value = false
+    }
+
+    /**
+     * Kept for optional single-turn compatibility; delegates cleanly to SpeechRecognizer only when explicitly called.
+     */
     fun startListening(
         language: BhavnaLanguage = BhavnaLanguage.AUTO,
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
         onErrorCode: ((Int) -> Unit)? = null
     ) {
-        if (!isSpeechRecognitionAvailable()) {
-            onError("Speech recognition service is unavailable on this device. Tap the keyboard icon to type instead.")
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            onError("Speech recognition service is unavailable on this device.")
             return
         }
 
@@ -128,8 +405,8 @@ class VoiceEngine(context: Context) {
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "Speech service needs network access. Try typing your message."
                         SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Tap the mic and try again."
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic or open Keyboard chat."
-                        else -> "Voice capture stopped ($error). You can also open Keyboard chat."
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic or type in chat."
+                        else -> "Voice capture stopped ($error)."
                     }
                     onErrorCallback?.invoke(message)
                 }
@@ -173,19 +450,20 @@ class VoiceEngine(context: Context) {
                 }
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
             }
             recognizer.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start SpeechRecognizer", e)
             _audioLevel.value = 0f
             _isListening.value = false
-            onError("Could not start microphone listener. Try typing in chat instead.")
+            onError("Could not start microphone listener.")
         }
     }
 
     fun stopListening() {
+        stopContinuousAudioCapture()
         _audioLevel.value = 0f
         _isListening.value = false
         try {
@@ -195,6 +473,7 @@ class VoiceEngine(context: Context) {
     }
 
     fun cancelListening() {
+        stopContinuousAudioCapture()
         _audioLevel.value = 0f
         _isListening.value = false
         try {
@@ -273,6 +552,7 @@ class VoiceEngine(context: Context) {
 
     fun stopSpeaking() {
         _isSpeaking.value = false
+        resumeCaptureAfterMs = System.currentTimeMillis() + 180L
         try {
             tts?.stop()
         } catch (_: Exception) {
@@ -280,6 +560,7 @@ class VoiceEngine(context: Context) {
     }
 
     fun release() {
+        stopContinuousAudioCapture()
         _audioLevel.value = 0f
         _isListening.value = false
         _isSpeaking.value = false
@@ -294,6 +575,7 @@ class VoiceEngine(context: Context) {
         } catch (_: Exception) {
         }
         tts = null
+        engineScope.cancel()
     }
 
     private fun stripMarkdownForSpeech(raw: String): String {
@@ -303,5 +585,79 @@ class VoiceEngine(context: Context) {
             .replace(Regex("[*_#~>]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    companion object {
+        private fun computeRms(samples: ShortArray, count: Int): Double {
+            if (count <= 0) return 0.0
+            var sum = 0.0
+            for (i in 0 until count) {
+                val s = samples[i].toDouble()
+                sum += s * s
+            }
+            return sqrt(sum / count)
+        }
+
+        private fun shortsToLittleEndianBytes(samples: ShortArray, count: Int): ByteArray {
+            val out = ByteArray(count * 2)
+            for (i in 0 until count) {
+                val s = samples[i].toInt()
+                out[i * 2] = (s and 0xFF).toByte()
+                out[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+
+        fun encodePcm16ToWav(pcmData: ByteArray, sampleRate: Int = SAMPLE_RATE): ByteArray {
+            val totalDataLen = pcmData.size + 36
+            val byteRate = sampleRate * 2 // 1 channel * 16 bit / 8
+            val header = ByteArray(44)
+            header[0] = 'R'.code.toByte()
+            header[1] = 'I'.code.toByte()
+            header[2] = 'F'.code.toByte()
+            header[3] = 'F'.code.toByte()
+            header[4] = (totalDataLen and 0xff).toByte()
+            header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+            header[6] = ((totalDataLen shr 16) and 0xff).toByte()
+            header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+            header[8] = 'W'.code.toByte()
+            header[9] = 'A'.code.toByte()
+            header[10] = 'V'.code.toByte()
+            header[11] = 'E'.code.toByte()
+            header[12] = 'f'.code.toByte()
+            header[13] = 'm'.code.toByte()
+            header[14] = 't'.code.toByte()
+            header[15] = ' '.code.toByte()
+            header[16] = 16
+            header[17] = 0
+            header[18] = 0
+            header[19] = 0
+            header[20] = 1 // PCM
+            header[21] = 0
+            header[22] = 1 // Mono
+            header[23] = 0
+            header[24] = (sampleRate and 0xff).toByte()
+            header[25] = ((sampleRate shr 8) and 0xff).toByte()
+            header[26] = ((sampleRate shr 16) and 0xff).toByte()
+            header[27] = ((sampleRate shr 24) and 0xff).toByte()
+            header[28] = (byteRate and 0xff).toByte()
+            header[29] = ((byteRate shr 8) and 0xff).toByte()
+            header[30] = ((byteRate shr 16) and 0xff).toByte()
+            header[31] = ((byteRate shr 24) and 0xff).toByte()
+            header[32] = 2 // block align
+            header[33] = 0
+            header[34] = 16 // bits per sample
+            header[35] = 0
+            header[36] = 'd'.code.toByte()
+            header[37] = 'a'.code.toByte()
+            header[38] = 't'.code.toByte()
+            header[39] = 'a'.code.toByte()
+            header[40] = (pcmData.size and 0xff).toByte()
+            header[41] = ((pcmData.size shr 8) and 0xff).toByte()
+            header[42] = ((pcmData.size shr 16) and 0xff).toByte()
+            header[43] = ((pcmData.size shr 24) and 0xff).toByte()
+
+            return header + pcmData
+        }
     }
 }

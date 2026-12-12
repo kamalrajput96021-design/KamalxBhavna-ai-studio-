@@ -59,8 +59,26 @@ class BhavnaModelsTest {
         assertEquals(DeviceActionType.OPEN_APP, DeviceActionType.fromId("open_app"))
         assertEquals(DeviceActionType.SCROLL_DOWN, DeviceActionType.fromId("SCROLL_DOWN"))
         assertEquals(DeviceActionType.READ_SCREEN, DeviceActionType.fromId("READ_SCREEN"))
+        assertEquals(DeviceActionType.SET_ALARM, DeviceActionType.fromId("SET_ALARM"))
+        assertEquals(DeviceActionType.SET_TIMER, DeviceActionType.fromId("SET_TIMER"))
+        assertEquals(DeviceActionType.YOUTUBE_SEARCH, DeviceActionType.fromId("YOUTUBE_SEARCH"))
+        assertEquals(DeviceActionType.WEB_SEARCH, DeviceActionType.fromId("WEB_SEARCH"))
+        assertEquals(DeviceActionType.DIAL_NUMBER, DeviceActionType.fromId("DIAL_NUMBER"))
+        assertEquals(DeviceActionType.TAKE_SCREENSHOT, DeviceActionType.fromId("TAKE_SCREENSHOT"))
+        assertEquals(DeviceActionType.LOCK_SCREEN, DeviceActionType.fromId("LOCK_SCREEN"))
         assertEquals(DeviceActionType.NONE, DeviceActionType.fromId("NOT_REAL"))
         assertEquals(DeviceActionType.NONE, DeviceActionType.fromId(null))
+    }
+
+    @Test
+    fun `pcm to wav header encodes RIFF WAVE chunk sizes accurately`() {
+        val pcm = ByteArray(640) { 1 }
+        val wav = com.example.voice.VoiceEngine.encodePcm16ToWav(pcm, 16000)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4))
+        assertEquals("WAVE", String(wav, 8, 4))
+        assertEquals("fmt ", String(wav, 12, 4))
+        assertEquals("data", String(wav, 36, 4))
     }
 
     @Test

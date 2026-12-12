@@ -58,6 +58,8 @@ private val HINDI_HINT_REGEX = Regex(
 
 data class AssistantTurnResult(
     val reply: String,
+    val userTranscript: String = "",
+    val isUnclearAudio: Boolean = false,
     val memoriesToSave: List<String> = emptyList(),
     val remindersToAdd: List<Pair<String, String>> = emptyList(),
     val routineToAdd: Pair<String, List<String>>? = null,
@@ -68,8 +70,14 @@ class BhavnaAiService {
 
     private val assistantResponseSchema = Schema.obj(
         properties = mapOf(
+            "userTranscript" to Schema.string(
+                description = "Exact transcription of what the user spoke when audio is provided (or empty string if text-only or unclear noise)."
+            ),
+            "isUnclearAudio" to Schema.boolean(
+                description = "Set true ONLY when audio contains silence, background noise, breathing, or unintelligible mumble with no clear spoken request. Otherwise false."
+            ),
             "reply" to Schema.string(
-                description = "Bhavna's helpful, warm, human-like response. In chat mode use clear markdown and code blocks when helpful; in voice mode keep it concise and conversational."
+                description = "Bhavna's helpful, warm, human-like response. Leave empty string if isUnclearAudio is true. In chat mode use clear markdown and code blocks when helpful; in voice mode keep it concise and conversational."
             ),
             "memoriesToSave" to Schema.array(
                 items = Schema.string(),
@@ -92,13 +100,15 @@ class BhavnaAiService {
                 description = "Optional ordered step tags for a new routine (e.g. weather, memory_dates, web_search), or empty list."
             ),
             "deviceActionType" to Schema.string(
-                description = "Optional Android device action to execute: NONE, OPEN_APP, NAVIGATE_BACK, NAVIGATE_HOME, OPEN_RECENTS, OPEN_NOTIFICATIONS, OPEN_QUICK_SETTINGS, SCROLL_DOWN, SCROLL_UP, TAP_TEXT, TYPE_TEXT, READ_SCREEN, TOGGLE_FLASHLIGHT, FLASHLIGHT_ON, FLASHLIGHT_OFF, VOLUME_UP, VOLUME_DOWN, VOLUME_MUTE, OPEN_WIFI_SETTINGS, OPEN_BLUETOOTH_SETTINGS, OPEN_DISPLAY_SETTINGS, OPEN_SETTINGS, or READ_NOTIFICATIONS."
+                description = "Android device action to execute: NONE, OPEN_APP, NAVIGATE_BACK, NAVIGATE_HOME, OPEN_RECENTS, OPEN_NOTIFICATIONS, OPEN_QUICK_SETTINGS, SCROLL_DOWN, SCROLL_UP, TAP_TEXT, TYPE_TEXT, READ_SCREEN, TAKE_SCREENSHOT, LOCK_SCREEN, TOGGLE_FLASHLIGHT, FLASHLIGHT_ON, FLASHLIGHT_OFF, VOLUME_UP, VOLUME_DOWN, VOLUME_MUTE, VOLUME_MAX, OPEN_WIFI_SETTINGS, OPEN_BLUETOOTH_SETTINGS, OPEN_DISPLAY_SETTINGS, OPEN_SOUND_SETTINGS, OPEN_SETTINGS, READ_NOTIFICATIONS, WEB_SEARCH, YOUTUBE_SEARCH, DIAL_NUMBER, SET_ALARM, SET_TIMER, MEDIA_PLAY_PAUSE, MEDIA_NEXT, or MEDIA_PREVIOUS."
             ),
             "deviceActionTarget" to Schema.string(
-                description = "Optional target string for OPEN_APP (e.g. YouTube, WhatsApp, Chrome), TAP_TEXT (button/label text), or TYPE_TEXT (text to type). Empty otherwise."
+                description = "Target string for actions: OPEN_APP (<App Name>), TAP_TEXT (<visible text>), TYPE_TEXT (<text to type>), WEB_SEARCH (<search query>), YOUTUBE_SEARCH (<video or song query>), DIAL_NUMBER (<digits or contact name>), SET_ALARM (<24h HH:MM|label>, e.g. 06:30|Wake up), SET_TIMER (<seconds|label>, e.g. 300|Tea). Empty otherwise."
             )
         ),
         optionalProperties = listOf(
+            "userTranscript",
+            "isUnclearAudio",
             "memoriesToSave",
             "remindersToAdd",
             "routineTitle",
@@ -153,6 +163,7 @@ class BhavnaAiService {
             - Support natural Hindi, English, Hinglish, and regional Indian languages effortlessly.
             - Keep voice answers concise (1-4 spoken sentences) unless the user specifically asks for a detailed explanation.
             - Avoid raw markdown symbols (`**`, `###`, ```` ``` ````) in voice mode so speech synthesis sounds smooth and natural.
+            - NEVER invent generic filler like "Please tell me" or "I heard you" when audio has no real question or is just background noise. Set isUnclearAudio=true, userTranscript="", reply="", deviceActionType="NONE".
             """.trimIndent()
         }
 
@@ -186,29 +197,30 @@ class BhavnaAiService {
             Configured routines:
             $savedRoutines
 
-            Active Android device capabilities:
-            - Screen reading enabled: ${profile.screenReadingEnabled}
-            - Screen control enabled: ${profile.screenControlEnabled}
-            - Call assistant enabled: ${profile.callAssistantEnabled}
-            - Notification access enabled: ${profile.notificationAccessEnabled}
-
-            ANDROID DEVICE ACTIONS:
-            When the user asks to perform a phone action, set deviceActionType and deviceActionTarget accordingly (keep reply brief and helpful, e.g. "Opening YouTube..."):
-            - Open an app ("YouTube kholo", "open WhatsApp", "launch Chrome") -> deviceActionType = "OPEN_APP", deviceActionTarget = "<App Name>"
-            - Navigation ("go back", "piche jao") -> "NAVIGATE_BACK"
-            - Home ("go home", "home screen pe jao") -> "NAVIGATE_HOME"
-            - Recent apps -> "OPEN_RECENTS"
-            - Notifications shade ("notification panel kholo") -> "OPEN_NOTIFICATIONS"
-            - Quick settings -> "OPEN_QUICK_SETTINGS"
-            - Scroll ("scroll down" / "niche scroll karo" -> "SCROLL_DOWN"; "scroll up" / "upar scroll karo" -> "SCROLL_UP")
-            - Tap something on screen ("tap Settings", "Search pe click karo") -> "TAP_TEXT", deviceActionTarget = "<exact visible text>"
-            - Type into focused input ("type hello") -> "TYPE_TEXT", deviceActionTarget = "<text>"
-            - Read visible screen ("screen pe kya hai", "read my screen") -> "READ_SCREEN"
-            - Flashlight ("torch on" -> "FLASHLIGHT_ON", "torch off" -> "FLASHLIGHT_OFF", "toggle flashlight" -> "TOGGLE_FLASHLIGHT")
-            - Volume ("volume badhao" -> "VOLUME_UP", "volume kam karo" -> "VOLUME_DOWN", "mute volume" -> "VOLUME_MUTE")
-            - Settings ("open wifi settings" -> "OPEN_WIFI_SETTINGS", "bluetooth settings" -> "OPEN_BLUETOOTH_SETTINGS", "display settings" -> "OPEN_DISPLAY_SETTINGS", "open settings" -> "OPEN_SETTINGS")
-            - Read notifications ("meri notifications padho", "check notifications") -> "READ_NOTIFICATIONS"
-            - Otherwise use "NONE" with empty target.
+            ANDROID DEVICE & SCREEN CONTROL COMMANDS (ALWAYS emit matching deviceActionType when requested; Android checks permissions safely at execution):
+            - Open an app ("YouTube kholo", "WhatsApp open karo", "launch Instagram", "camera chalu karo") -> OPEN_APP, target = "<App Name>"
+            - Navigation ("go back", "piche jao", "back karo") -> NAVIGATE_BACK
+            - Home ("home screen pe jao", "home button") -> NAVIGATE_HOME
+            - Recent apps ("recent apps dikhao") -> OPEN_RECENTS
+            - Notifications shade ("notification panel niche lao") -> OPEN_NOTIFICATIONS
+            - Quick settings ("quick settings kholo") -> OPEN_QUICK_SETTINGS
+            - Scroll ("niche scroll karo" / "scroll down" -> SCROLL_DOWN; "upar scroll karo" / "scroll up" -> SCROLL_UP)
+            - Tap button/text on screen ("Settings pe tap karo", "click Search", "Send dabao") -> TAP_TEXT, target = "<visible text>"
+            - Type text in active field ("hello type karo", "search box me cricket likho") -> TYPE_TEXT, target = "<exact text>"
+            - Read visible screen ("screen pe kya likha hai", "read my screen") -> READ_SCREEN
+            - Screenshot ("screenshot lo", "take screenshot") -> TAKE_SCREENSHOT
+            - Lock screen ("screen lock karo", "phone lock karo") -> LOCK_SCREEN
+            - Flashlight ("torch/flashlight on" -> FLASHLIGHT_ON; "torch/flashlight off" -> FLASHLIGHT_OFF; "toggle torch" -> TOGGLE_FLASHLIGHT)
+            - Volume ("awaaz badhao" / "volume up" -> VOLUME_UP; "volume kam karo" -> VOLUME_DOWN; "volume mute" -> VOLUME_MUTE; "volume full karo" -> VOLUME_MAX)
+            - Settings ("wifi settings kholo" -> OPEN_WIFI_SETTINGS; "bluetooth settings" -> OPEN_BLUETOOTH_SETTINGS; "display/brightness settings" -> OPEN_DISPLAY_SETTINGS; "sound settings" -> OPEN_SOUND_SETTINGS; "settings kholo" -> OPEN_SETTINGS)
+            - Read notifications ("meri notifications padho", "check notifications") -> READ_NOTIFICATIONS
+            - Google/Web search ("Google pe aaj ka weather search karo", "search cricket score") -> WEB_SEARCH, target = "<query>"
+            - YouTube search/play ("YouTube pe Arijit Singh chalao", "search coding tutorial on YouTube") -> YOUTUBE_SEARCH, target = "<query>"
+            - Call / Dialer ("9876543210 pe call lagao", "dial 100", "Papa ko call lagao") -> DIAL_NUMBER, target = "<digits or contact name>"
+            - Set Alarm ("subah 6 baje ka alarm lagao", "set alarm for 7:30 AM") -> SET_ALARM, target = "<24h HH:MM|label>"
+            - Set Timer ("5 minute ka timer lagao", "set 30 seconds timer") -> SET_TIMER, target = "<total_seconds|label>"
+            - Media playback ("gaana pause/play karo" -> MEDIA_PLAY_PAUSE; "next song" / "agla gaana" -> MEDIA_NEXT; "previous song" / "pichhla gaana" -> MEDIA_PREVIOUS)
+            - Otherwise use NONE with empty target.
 
             MEMORY, REMINDERS & ROUTINES:
             - When the user says "remember that...", "yaad rakhna...", "my name is...", extract concise facts into memoriesToSave.
@@ -303,7 +315,10 @@ class BhavnaAiService {
         if (imageBitmap == null) {
             checkDeveloperIdentityOverride(userMessage, profile.resolvedLanguage)?.let { fixedReply ->
                 onPartialUpdate(fixedReply)
-                return AssistantTurnResult(reply = fixedReply)
+                return AssistantTurnResult(
+                    reply = fixedReply,
+                    userTranscript = userMessage.trim()
+                )
             }
         }
 
@@ -342,13 +357,104 @@ class BhavnaAiService {
             buffer.toString()
         }
 
+        return parseAssistantResponse(
+            jsonText = jsonText,
+            profile = profile,
+            fallbackTranscript = effectiveText,
+            audioMode = false
+        )
+    }
+
+    suspend fun askBhavnaWithAudio(
+        audioWavBytes: ByteArray,
+        profile: UserProfile,
+        memories: List<SavedMemory>,
+        reminders: List<ReminderItem>,
+        routines: List<RoutineItem>,
+        history: List<Content>,
+        chatMode: Boolean = false,
+        onPartialUpdate: (String) -> Unit = {}
+    ): AssistantTurnResult {
+        val sysInstruction = buildSystemInstruction(
+            profile = profile,
+            memories = memories,
+            reminders = reminders,
+            routines = routines,
+            chatMode = chatMode
+        )
+        val primary = createStructuredModel("gemini-4-hydrogen", ThinkingLevel.LOW, sysInstruction)
+        val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sysInstruction)
+
+        val userContent = content("user") {
+            inlineData(audioWavBytes, "audio/wav")
+            text(
+                "Listen carefully to the user's audio message above. " +
+                    "Transcribe what the user clearly said into userTranscript, understand Hindi, English, Hinglish, and Indian dialects accurately, " +
+                    "and answer naturally or set the matching deviceActionType. " +
+                    "If there is only silence, ambient noise, breathing, or unclear sound with no real words/request, set isUnclearAudio=true, userTranscript=\"\", reply=\"\", deviceActionType=\"NONE\"."
+            )
+        }
+
+        val jsonText = runWithFallback(primary, fallback) { model ->
+            val chat = model.startChat(history = history)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(userContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    extractPartialReplyPreview(buffer.toString())?.let { preview ->
+                        if (preview.isNotBlank()) onPartialUpdate(preview)
+                    }
+                }
+            }
+            buffer.toString()
+        }
+
+        val parsed = parseAssistantResponse(
+            jsonText = jsonText,
+            profile = profile,
+            fallbackTranscript = "",
+            audioMode = true
+        )
+        if (!parsed.isUnclearAudio && parsed.userTranscript.isNotBlank()) {
+            checkDeveloperIdentityOverride(parsed.userTranscript, profile.resolvedLanguage)?.let { fixedReply ->
+                return parsed.copy(reply = fixedReply, deviceAction = DeviceActionCommand())
+            }
+        }
+        return parsed
+    }
+
+    private fun parseAssistantResponse(
+        jsonText: String,
+        profile: UserProfile,
+        fallbackTranscript: String,
+        audioMode: Boolean
+    ): AssistantTurnResult {
         if (jsonText.isBlank()) {
             throw IllegalStateException("Bhavna received an empty response from Gemini.")
         }
 
         val json = JSONObject(jsonText)
-        val reply = json.optString("reply").ifBlank {
-            "I heard you, ${profile.firstName.ifBlank { "there" }}."
+        val userTranscript = json.optString("userTranscript").trim().ifBlank { fallbackTranscript }
+        val isUnclearAudio = json.optBoolean("isUnclearAudio", false) ||
+            (audioMode && userTranscript.isBlank() && json.optString("reply").isBlank())
+
+        if (isUnclearAudio) {
+            return AssistantTurnResult(
+                reply = "",
+                userTranscript = "",
+                isUnclearAudio = true
+            )
+        }
+
+        val rawReply = json.optString("reply").trim()
+        val actionType = DeviceActionType.fromId(json.optString("deviceActionType"))
+        val actionTarget = json.optString("deviceActionTarget").trim()
+
+        val reply = when {
+            rawReply.isNotBlank() -> rawReply
+            actionType != DeviceActionType.NONE -> ""
+            else -> "Ji, batayein main aapki kya madad kar sakti hoon?"
         }
 
         val memoriesArray = json.optJSONArray("memoriesToSave")
@@ -387,11 +493,10 @@ class BhavnaAiService {
             routineTitle to routineSteps
         } else null
 
-        val actionType = DeviceActionType.fromId(json.optString("deviceActionType"))
-        val actionTarget = json.optString("deviceActionTarget").trim()
-
         return AssistantTurnResult(
             reply = reply,
+            userTranscript = userTranscript,
+            isUnclearAudio = false,
             memoriesToSave = memoriesToSave,
             remindersToAdd = remindersToAdd,
             routineToAdd = routineToAdd,

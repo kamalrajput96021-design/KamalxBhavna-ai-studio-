@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -23,7 +22,6 @@ import com.example.data.BhavnaRepository
 import com.example.data.LocalPreferencesStore
 import com.example.device.DeviceController
 import com.example.model.AssistantState
-import com.example.model.BhavnaLanguage
 import com.example.model.ConversationTurn
 import com.example.model.DeviceActionType
 import com.example.model.ReminderItem
@@ -42,7 +40,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
@@ -68,7 +65,6 @@ class BhavnaAssistantService : Service() {
     private val serviceHistory = mutableListOf<Content>()
 
     private var firestoreSyncJob: Job? = null
-    private var restartListeningJob: Job? = null
     private var aiTurnJob: Job? = null
 
     private var continuousEnabled = false
@@ -113,11 +109,8 @@ class BhavnaAssistantService : Service() {
         }
         mainScope.launch {
             localPrefs.selectedLanguage.collect { lang ->
-                val previous = BhavnaServiceBridge.activeLanguage.value
                 BhavnaServiceBridge.updatePreferences(language = lang)
-                if (previous != lang && continuousEnabled && aiTurnJob?.isActive != true) {
-                    scheduleListeningRestart(delayMs = 250L)
-                }
+                refreshOverlayAndNotification()
             }
         }
         mainScope.launch {
@@ -132,11 +125,13 @@ class BhavnaAssistantService : Service() {
         }
         mainScope.launch {
             voiceEngine.isSpeaking.collect { speaking ->
-                if (!speaking && BhavnaServiceBridge.serviceAssistantState.value is AssistantState.Speaking) {
-                    BhavnaServiceBridge.updateAssistantState(AssistantState.Idle)
-                    refreshOverlayAndNotification()
-                    if (continuousEnabled && aiTurnJob?.isActive != true) {
-                        scheduleListeningRestart(delayMs = 550L)
+                if (!speaking) {
+                    voiceEngine.setProcessingBusy(false)
+                    if (BhavnaServiceBridge.serviceAssistantState.value is AssistantState.Speaking) {
+                        BhavnaServiceBridge.updateAssistantState(
+                            if (continuousEnabled) AssistantState.Listening else AssistantState.Idle
+                        )
+                        refreshOverlayAndNotification()
                     }
                 }
             }
@@ -147,8 +142,7 @@ class BhavnaAssistantService : Service() {
                     !BhavnaServiceBridge.isMuted.value &&
                     voiceEngine.isTtsReady()
                 ) {
-                    restartListeningJob?.cancel()
-                    voiceEngine.cancelListening()
+                    voiceEngine.setProcessingBusy(true)
                     val msg = "Incoming call from $caller"
                     BhavnaServiceBridge.updateAssistantState(AssistantState.Speaking(msg))
                     refreshOverlayAndNotification()
@@ -271,9 +265,8 @@ class BhavnaAssistantService : Service() {
 
                 if (continuousEnabled && hasMicPermission) {
                     startCloudProfileSync()
-                    scheduleListeningRestart(delayMs = 150L)
+                    startContinuousAudioLoopIfNeeded()
                 } else {
-                    restartListeningJob?.cancel()
                     voiceEngine.cancelListening()
                     if (!continuousEnabled) {
                         BhavnaServiceBridge.updateAssistantState(AssistantState.Idle)
@@ -301,16 +294,7 @@ class BhavnaAssistantService : Service() {
         }
     }
 
-    private fun scheduleListeningRestart(delayMs: Long) {
-        restartListeningJob?.cancel()
-        if (!continuousEnabled) return
-        restartListeningJob = mainScope.launch {
-            delay(delayMs)
-            beginRecognitionPass()
-        }
-    }
-
-    private fun beginRecognitionPass() {
+    private fun startContinuousAudioLoopIfNeeded() {
         if (!continuousEnabled) return
         val hasMicPermission = ContextCompat.checkSelfPermission(
             this,
@@ -325,65 +309,39 @@ class BhavnaAssistantService : Service() {
             refreshOverlayAndNotification()
             return
         }
-        if (aiTurnJob?.isActive == true || voiceEngine.isSpeaking.value) {
+        if (voiceEngine.isListening.value) {
             return
         }
 
-        val activeLang: BhavnaLanguage = BhavnaServiceBridge.activeLanguage.value
         BhavnaServiceBridge.updateAssistantState(AssistantState.Listening)
         refreshOverlayAndNotification()
 
-        voiceEngine.startListening(
-            language = activeLang,
-            onResult = { spokenText ->
-                processSpokenPrompt(spokenText)
+        voiceEngine.startContinuousAudioCapture(
+            singleShot = false,
+            onSpeechStarted = {
+                if (continuousEnabled && aiTurnJob?.isActive != true && !voiceEngine.isSpeaking.value) {
+                    BhavnaServiceBridge.updateAssistantState(AssistantState.Listening)
+                    refreshOverlayAndNotification()
+                }
+            },
+            onSpeechCaptured = { wavBytes ->
+                if (continuousEnabled) {
+                    processSpokenAudio(wavBytes)
+                }
             },
             onError = { message ->
-                if (!continuousEnabled) {
-                    BhavnaServiceBridge.updateAssistantState(AssistantState.Idle)
-                    refreshOverlayAndNotification()
-                } else if (message.contains("permission", ignoreCase = true)) {
-                    continuousEnabled = false
-                    BhavnaServiceBridge.updateContinuousListening(false)
-                    BhavnaServiceBridge.updateAssistantState(AssistantState.Error(message))
-                    refreshOverlayAndNotification()
-                }
-            },
-            onErrorCode = { code ->
-                if (!continuousEnabled) return@startListening
-                when (code) {
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        continuousEnabled = false
-                        BhavnaServiceBridge.updateContinuousListening(false)
-                        BhavnaServiceBridge.updateAssistantState(
-                            AssistantState.Error("Microphone permission is required.")
-                        )
-                        refreshOverlayAndNotification()
-                    }
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                    SpeechRecognizer.ERROR_CLIENT -> {
-                        scheduleListeningRestart(delayMs = 1100L)
-                    }
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        scheduleListeningRestart(delayMs = 700L)
-                    }
-                    else -> {
-                        scheduleListeningRestart(delayMs = 1800L)
-                    }
-                }
+                continuousEnabled = false
+                voiceEngine.setProcessingBusy(false)
+                BhavnaServiceBridge.updateContinuousListening(false)
+                BhavnaServiceBridge.updateAssistantState(AssistantState.Error(message))
+                refreshOverlayAndNotification()
             }
         )
     }
 
-    private fun processSpokenPrompt(prompt: String) {
-        val clean = prompt.trim()
-        if (clean.isEmpty()) {
-            scheduleListeningRestart(delayMs = 500L)
-            return
-        }
-
-        aiTurnJob?.cancel()
+    private fun processSpokenAudio(wavBytes: ByteArray) {
+        if (aiTurnJob?.isActive == true) return
+        voiceEngine.setProcessingBusy(true)
         aiTurnJob = mainScope.launch {
             BhavnaServiceBridge.updateAssistantState(AssistantState.Thinking)
             refreshOverlayAndNotification()
@@ -392,8 +350,8 @@ class BhavnaAssistantService : Service() {
                     languageId = BhavnaServiceBridge.activeLanguage.value.id,
                     voiceId = BhavnaServiceBridge.activeVoice.value.id
                 )
-                val result = aiService.askBhavna(
-                    userMessage = clean,
+                val result = aiService.askBhavnaWithAudio(
+                    audioWavBytes = wavBytes,
                     profile = activeProfile,
                     memories = cachedMemories,
                     reminders = cachedReminders,
@@ -406,6 +364,15 @@ class BhavnaAssistantService : Service() {
                     }
                 )
 
+                if (result.isUnclearAudio) {
+                    BhavnaServiceBridge.updateAssistantState(
+                        if (continuousEnabled) AssistantState.Listening else AssistantState.Idle
+                    )
+                    refreshOverlayAndNotification()
+                    return@launch
+                }
+
+                val transcript = result.userTranscript.ifBlank { "[Voice]" }
                 var actionNote = ""
                 var spokenReply = result.reply
                 if (result.deviceAction.type != DeviceActionType.NONE) {
@@ -418,10 +385,12 @@ class BhavnaAssistantService : Service() {
                             result.deviceAction.type == DeviceActionType.READ_NOTIFICATIONS)
                     ) {
                         spokenReply = actionResult.statusMessage
+                    } else if (actionResult.executed && spokenReply.isBlank()) {
+                        spokenReply = actionResult.statusMessage
                     }
                 }
 
-                serviceHistory.add(content("user") { text(clean) })
+                serviceHistory.add(content("user") { text(transcript) })
                 serviceHistory.add(content("model") { text(spokenReply) })
                 if (serviceHistory.size > 20) {
                     repeat(2) { serviceHistory.removeAt(0) }
@@ -437,7 +406,7 @@ class BhavnaAssistantService : Service() {
 
                 BhavnaServiceBridge.updateLastTurn(
                     ConversationTurn(
-                        userPrompt = clean,
+                        userPrompt = transcript,
                         assistantReply = spokenReply,
                         savedMemories = result.memoriesToSave,
                         addedReminders = result.remindersToAdd.map { it.first },
@@ -446,7 +415,7 @@ class BhavnaAssistantService : Service() {
                 )
 
                 val muted = BhavnaServiceBridge.isMuted.value
-                if (!muted && voiceEngine.isTtsReady()) {
+                if (!muted && voiceEngine.isTtsReady() && spokenReply.isNotBlank()) {
                     BhavnaServiceBridge.updateAssistantState(AssistantState.Speaking(spokenReply))
                     refreshOverlayAndNotification()
                     voiceEngine.speak(
@@ -456,22 +425,29 @@ class BhavnaAssistantService : Service() {
                         language = BhavnaServiceBridge.activeLanguage.value
                     )
                 } else {
-                    BhavnaServiceBridge.updateAssistantState(AssistantState.Idle)
+                    BhavnaServiceBridge.updateAssistantState(
+                        if (continuousEnabled) AssistantState.Listening else AssistantState.Idle
+                    )
                     refreshOverlayAndNotification()
-                    if (continuousEnabled) {
-                        scheduleListeningRestart(delayMs = 700L)
-                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Service AI turn failed", e)
+                Log.e(TAG, "Service AI audio turn failed", e)
                 BhavnaServiceBridge.updateAssistantState(
                     AssistantState.Error(e.localizedMessage ?: "Bhavna could not reply.")
                 )
                 refreshOverlayAndNotification()
-                if (continuousEnabled) {
-                    scheduleListeningRestart(delayMs = 2500L)
+            } finally {
+                if (!voiceEngine.isSpeaking.value) {
+                    voiceEngine.setProcessingBusy(false)
+                    val cur = BhavnaServiceBridge.serviceAssistantState.value
+                    if (cur is AssistantState.Thinking || cur is AssistantState.Streaming) {
+                        BhavnaServiceBridge.updateAssistantState(
+                            if (continuousEnabled) AssistantState.Listening else AssistantState.Idle
+                        )
+                        refreshOverlayAndNotification()
+                    }
                 }
             }
         }
@@ -510,16 +486,29 @@ class BhavnaAssistantService : Service() {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         }
-        startActivity(launchIntent)
+        try {
+            startActivity(launchIntent)
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct startActivity blocked; falling back to PendingIntent", e)
+            runCatching {
+                PendingIntent.getActivity(
+                    this,
+                    199,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ).send()
+            }
+        }
     }
 
     private fun stopAssistantService() {
         continuousEnabled = false
         floatingPanelRequested = false
-        restartListeningJob?.cancel()
         aiTurnJob?.cancel()
+        voiceEngine.setProcessingBusy(false)
         voiceEngine.cancelListening()
         voiceEngine.stopSpeaking()
         floatingPanelManager.hide()
@@ -582,7 +571,7 @@ class BhavnaAssistantService : Service() {
         val langName = BhavnaServiceBridge.activeLanguage.value.displayName
         val statusText = when {
             continuousEnabled && muted -> "Continuous listening ($langName) • Muted"
-            continuousEnabled -> "Continuous speech listening active ($langName)"
+            continuousEnabled -> "Live hands-free listening active ($langName)"
             floatingPanelRequested -> "Floating assistant active ($langName)"
             else -> "Bhavna assistant ready"
         }
@@ -617,7 +606,6 @@ class BhavnaAssistantService : Service() {
     }
 
     override fun onDestroy() {
-        restartListeningJob?.cancel()
         aiTurnJob?.cancel()
         firestoreSyncJob?.cancel()
         floatingPanelManager.hide()

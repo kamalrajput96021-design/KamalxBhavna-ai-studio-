@@ -13,6 +13,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,13 +45,28 @@ class BhavnaAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    private fun resolveTargetRootWindow(): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        val activePkg = active?.packageName?.toString()
+        if (active != null && activePkg != packageName) {
+            return active
+        }
+        val appWindowRoot = windows
+            ?.asSequence()
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.sortedByDescending { it.layer }
+            ?.mapNotNull { it.root }
+            ?.firstOrNull { it.packageName?.toString() != packageName }
+        return appWindowRoot ?: active
+    }
+
     fun isProtectedPaymentPackage(pkgName: String?): Boolean {
         if (pkgName.isNullOrBlank()) return false
         val lower = pkgName.lowercase()
         return PROTECTED_PAYMENT_PREFIXES.any { lower.contains(it) }
     }
 
-    fun currentPackageName(): String? = rootInActiveWindow?.packageName?.toString()
+    fun currentPackageName(): String? = resolveTargetRootWindow()?.packageName?.toString()
 
     fun performGlobalNavigation(action: Int): Boolean {
         return try {
@@ -61,8 +77,30 @@ class BhavnaAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun takeScreenshotAction(): Result<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return Result.failure(IllegalStateException("Voice screenshot requires Android 9 or newer."))
+        }
+        return if (performGlobalNavigation(GLOBAL_ACTION_TAKE_SCREENSHOT)) {
+            Result.success("Taking screenshot.")
+        } else {
+            Result.failure(IllegalStateException("Could not take screenshot on this screen."))
+        }
+    }
+
+    fun lockScreenAction(): Result<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return Result.failure(IllegalStateException("Voice lock screen requires Android 9 or newer."))
+        }
+        return if (performGlobalNavigation(GLOBAL_ACTION_LOCK_SCREEN)) {
+            Result.success("Screen locked.")
+        } else {
+            Result.failure(IllegalStateException("Could not lock the screen."))
+        }
+    }
+
     fun scrollScreen(forward: Boolean): Result<String> {
-        val root = rootInActiveWindow
+        val root = resolveTargetRootWindow()
             ?: return Result.failure(IllegalStateException("No active screen window found to scroll."))
         if (isProtectedPaymentPackage(root.packageName?.toString())) {
             return Result.failure(IllegalStateException("Payment and banking apps are protected from screen control."))
@@ -101,7 +139,7 @@ class BhavnaAccessibilityService : AccessibilityService() {
         if (clean.isEmpty()) {
             return Result.failure(IllegalArgumentException("Please specify what to tap on screen."))
         }
-        val root = rootInActiveWindow
+        val root = resolveTargetRootWindow()
             ?: return Result.failure(IllegalStateException("No active window available to inspect."))
         if (isProtectedPaymentPackage(root.packageName?.toString())) {
             return Result.failure(IllegalStateException("Payment and banking apps are protected from screen control."))
@@ -138,7 +176,7 @@ class BhavnaAccessibilityService : AccessibilityService() {
     }
 
     fun typeIntoFocusedField(text: String): Result<String> {
-        val root = rootInActiveWindow
+        val root = resolveTargetRootWindow()
             ?: return Result.failure(IllegalStateException("No active window available for typing."))
         if (isProtectedPaymentPackage(root.packageName?.toString())) {
             return Result.failure(IllegalStateException("Payment and banking apps are protected from screen control."))
@@ -159,7 +197,7 @@ class BhavnaAccessibilityService : AccessibilityService() {
     }
 
     fun readVisibleScreenSummary(): Result<String> {
-        val root = rootInActiveWindow
+        val root = resolveTargetRootWindow()
             ?: return Result.failure(IllegalStateException("No active screen content is visible right now."))
         val pkg = root.packageName?.toString()
         if (isProtectedPaymentPackage(pkg)) {

@@ -52,7 +52,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Stop
@@ -278,6 +277,13 @@ fun BhavnaHomeScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val refreshed = readPermissionSnapshot(context)
                 permissionSnapshot = refreshed
+                if (refreshed.accessibilityGranted && !uiState.profile.screenControlEnabled) {
+                    viewModel.toggleFeature("screenControlEnabled", true)
+                    viewModel.toggleFeature("screenReadingEnabled", true)
+                }
+                if (refreshed.notificationAccessGranted && !uiState.profile.notificationAccessEnabled) {
+                    viewModel.toggleFeature("notificationAccessEnabled", true)
+                }
                 completePendingActionIfReady(refreshed)
             }
         }
@@ -672,16 +678,21 @@ fun BhavnaHomeScreen(
                                     }
                                 }
 
-                                if (continuousListeningActive || floatingPanelVisible) {
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                val anyLiveOrOverlayActive = continuousListeningActive ||
+                                    continuousOrbActive ||
+                                    effectiveAssistantState is AssistantState.Listening ||
+                                    effectiveAssistantState is AssistantState.Speaking ||
+                                    floatingPanelVisible
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (anyLiveOrOverlayActive) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = activeTheme.accent.copy(alpha = 0.16f),
+                                        color = DangerRed.copy(alpha = 0.16f),
                                         modifier = Modifier
                                             .defaultMinSize(minHeight = 48.dp)
-                                            .border(1.dp, activeTheme.primaryGlow.copy(alpha = 0.5f), CircleShape)
+                                            .border(1.dp, DangerRed.copy(alpha = 0.55f), CircleShape)
                                             .clip(CircleShape)
-                                            .clickable { viewModel.stopForegroundAssistant(context) }
+                                            .clickable { viewModel.stopListeningOrSpeaking(context) }
                                             .testTag("stop_foreground_service_chip")
                                     ) {
                                         Row(
@@ -689,21 +700,45 @@ fun BhavnaHomeScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            val modeText = when {
-                                                continuousListeningActive && floatingPanelVisible -> "Live + Icon"
-                                                continuousListeningActive -> "Live Mic"
-                                                else -> "Icon On"
-                                            }
                                             Text(
-                                                text = "$modeText • Stop",
+                                                text = "Stop",
                                                 style = MaterialTheme.typography.labelLarge,
-                                                color = activeTheme.primaryGlow
+                                                color = Color(0xFFFFD4D4)
                                             )
                                             Icon(
                                                 imageVector = Icons.Rounded.Stop,
-                                                contentDescription = "Stop background assistant",
+                                                contentDescription = "Stop Bhavna voice and floating panel",
+                                                tint = Color(0xFFFFD4D4),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = activeTheme.accent.copy(alpha = 0.16f),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .border(1.dp, activeTheme.primaryGlow.copy(alpha = 0.5f), CircleShape)
+                                            .clip(CircleShape)
+                                            .clickable { requestSingleVoiceOrConsent() }
+                                            .testTag("start_live_voice_chip")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Mic,
+                                                contentDescription = "Start live voice",
                                                 tint = activeTheme.primaryGlow,
                                                 modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "Open Live",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = activeTheme.primaryGlow
                                             )
                                         }
                                     }
@@ -966,17 +1001,11 @@ fun BhavnaHomeScreen(
                                         .testTag("mic_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val micIcon = when {
-                                        effectiveAssistantState is AssistantState.Speaking -> Icons.Rounded.Stop
-                                        effectiveAssistantState is AssistantState.Listening ||
-                                            continuousOrbActive ||
-                                            continuousListeningActive -> Icons.Rounded.Mic
-                                        else -> Icons.Rounded.MicOff
-                                    }
+                                    val micIcon = if (micActive) Icons.Rounded.Stop else Icons.Rounded.Mic
                                     Icon(
                                         imageVector = micIcon,
                                         contentDescription = if (micActive) "Stop voice conversation" else "Start continuous voice conversation",
-                                        tint = if (micActive) Color(0xFF04140E) else TextSecondary,
+                                        tint = if (micActive) Color(0xFF04140E) else activeTheme.primaryGlow,
                                         modifier = Modifier.size(28.dp)
                                     )
                                 }
