@@ -9,6 +9,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.example.model.BhavnaLanguage
 import com.example.model.VoiceOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,8 +71,10 @@ class VoiceEngine(context: Context) {
     fun isTtsReady(): Boolean = ttsReady
 
     fun startListening(
+        language: BhavnaLanguage = BhavnaLanguage.AUTO,
         onResult: (String) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        onErrorCode: ((Int) -> Unit)? = null
     ) {
         if (!isSpeechRecognitionAvailable()) {
             onError("Speech recognition service is unavailable on this device. Tap the keyboard icon to type instead.")
@@ -111,6 +114,7 @@ class VoiceEngine(context: Context) {
 
                 override fun onError(error: Int) {
                     _audioLevel.value = 0f
+                    onErrorCode?.invoke(error)
                     val message = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
@@ -131,6 +135,7 @@ class VoiceEngine(context: Context) {
                         _partialTranscript.value = spoken
                         onResultCallback?.invoke(spoken)
                     } else {
+                        onErrorCode?.invoke(SpeechRecognizer.ERROR_NO_MATCH)
                         onErrorCallback?.invoke("Didn't hear any words. Please try again.")
                     }
                 }
@@ -152,8 +157,14 @@ class VoiceEngine(context: Context) {
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
+                if (language != BhavnaLanguage.AUTO) {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechLocaleTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechLocaleTag)
+                }
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
             }
             recognizer.startListening(intent)
         } catch (e: Exception) {
@@ -171,19 +182,50 @@ class VoiceEngine(context: Context) {
         }
     }
 
-    fun speak(text: String, voiceOption: VoiceOption, muted: Boolean) {
+    fun cancelListening() {
+        _audioLevel.value = 0f
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+    }
+
+    private fun resolveTtsLocale(language: BhavnaLanguage): Locale {
+        val engine = tts ?: return Locale.getDefault()
+        val desired = Locale.forLanguageTag(language.ttsLocaleTag)
+        val availability = engine.isLanguageAvailable(desired)
+        if (availability >= TextToSpeech.LANG_AVAILABLE) {
+            return desired
+        }
+        val hindiFallback = Locale.forLanguageTag("hi-IN")
+        if (engine.isLanguageAvailable(hindiFallback) >= TextToSpeech.LANG_AVAILABLE) {
+            return hindiFallback
+        }
+        return Locale.getDefault()
+    }
+
+    fun speak(
+        text: String,
+        voiceOption: VoiceOption,
+        muted: Boolean,
+        language: BhavnaLanguage = BhavnaLanguage.AUTO
+    ) {
         if (muted || !ttsReady || text.isBlank()) {
             _isSpeaking.value = false
             return
         }
         try {
+            val targetLocale = resolveTtsLocale(language)
+            tts?.language = targetLocale
             tts?.setPitch(voiceOption.ttsPitch)
             tts?.setSpeechRate(voiceOption.ttsRate)
             val availableVoices = tts?.voices
             if (!availableVoices.isNullOrEmpty()) {
-                val targetLocale = Locale.getDefault().language
+                val targetLangCode = targetLocale.language
                 val candidate = availableVoices.firstOrNull { v ->
-                    v.locale.language == targetLocale &&
+                    v.locale.language == targetLangCode &&
                         !v.isNetworkConnectionRequired &&
                         if (voiceOption == VoiceOption.KORE) {
                             v.name.contains("female", ignoreCase = true) ||

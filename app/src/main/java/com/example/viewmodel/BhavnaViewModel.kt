@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -7,6 +8,7 @@ import com.example.ai.BhavnaAiService
 import com.example.data.BhavnaRepository
 import com.example.data.LocalPreferencesStore
 import com.example.model.AssistantState
+import com.example.model.BhavnaLanguage
 import com.example.model.ConversationTurn
 import com.example.model.DiagnosticCheck
 import com.example.model.ReminderItem
@@ -14,6 +16,7 @@ import com.example.model.RoutineItem
 import com.example.model.SavedMemory
 import com.example.model.UserProfile
 import com.example.model.VoiceOption
+import com.example.service.BhavnaServiceBridge
 import com.example.ui.theme.OrbColorTheme
 import com.example.voice.VoiceEngine
 import com.google.firebase.Firebase
@@ -83,6 +86,13 @@ class BhavnaViewModel(
     val audioLevel: StateFlow<Float> = voiceEngine.audioLevel
     val partialTranscript: StateFlow<String> = voiceEngine.partialTranscript
     val isSpeaking: StateFlow<Boolean> = voiceEngine.isSpeaking
+    val serviceRunning: StateFlow<Boolean> = BhavnaServiceBridge.isServiceRunning
+    val continuousListeningActive: StateFlow<Boolean> = BhavnaServiceBridge.isContinuousListening
+    val floatingPanelVisible: StateFlow<Boolean> = BhavnaServiceBridge.isFloatingPanelVisible
+    val serviceAssistantState: StateFlow<AssistantState> = BhavnaServiceBridge.serviceAssistantState
+    val servicePartialTranscript: StateFlow<String> = BhavnaServiceBridge.servicePartialTranscript
+    val serviceAudioLevel: StateFlow<Float> = BhavnaServiceBridge.serviceAudioLevel
+    val serviceLastTurn: StateFlow<ConversationTurn?> = BhavnaServiceBridge.serviceLastTurn
 
     private val _syncError = MutableStateFlow<String?>(null)
 
@@ -103,8 +113,15 @@ class BhavnaViewModel(
             profile == null -> SyncState.Loading
             else -> SyncState.Ready
         }
+        val resolvedProfile = profile ?: UserProfile(userId = currentUserId)
+        BhavnaServiceBridge.updatePreferences(
+            language = resolvedProfile.resolvedLanguage,
+            theme = resolvedProfile.resolvedOrbTheme,
+            voice = resolvedProfile.resolvedVoice,
+            muted = prefs.second
+        )
         BhavnaUiState(
-            profile = profile ?: UserProfile(userId = currentUserId),
+            profile = resolvedProfile,
             memories = memories,
             reminders = reminders,
             routines = routines,
@@ -149,6 +166,10 @@ class BhavnaViewModel(
     }
 
     fun startVoiceCapture() {
+        if (BhavnaServiceBridge.isContinuousListening.value) {
+            _bannerMessage.value = "Continuous speech service is actively listening."
+            return
+        }
         if (_assistantState.value is AssistantState.Listening) {
             voiceEngine.stopListening()
             _assistantState.value = AssistantState.Idle
@@ -160,8 +181,10 @@ class BhavnaViewModel(
             return
         }
 
+        val activeLanguage = uiState.value.profile.resolvedLanguage
         _assistantState.value = AssistantState.Listening
         voiceEngine.startListening(
+            language = activeLanguage,
             onResult = { spokenText ->
                 sendPrompt(spokenText)
             },
@@ -171,10 +194,13 @@ class BhavnaViewModel(
         )
     }
 
-    fun stopListeningOrSpeaking() {
+    fun stopListeningOrSpeaking(context: Context? = null) {
         voiceEngine.stopListening()
         voiceEngine.stopSpeaking()
         _assistantState.value = AssistantState.Idle
+        if (context != null && BhavnaServiceBridge.isServiceRunning.value) {
+            stopForegroundAssistant(context)
+        }
     }
 
     fun sendPrompt(rawPrompt: String) {
@@ -225,7 +251,8 @@ class BhavnaViewModel(
                     voiceEngine.speak(
                         text = result.reply,
                         voiceOption = snapshot.profile.resolvedVoice,
-                        muted = false
+                        muted = false,
+                        language = snapshot.profile.resolvedLanguage
                     )
                 } else {
                     _assistantState.value = AssistantState.Idle
@@ -254,16 +281,79 @@ class BhavnaViewModel(
 
     fun clearLastTurn() {
         _lastTurn.value = null
+        BhavnaServiceBridge.updateLastTurn(null)
         if (_assistantState.value is AssistantState.Error) {
             _assistantState.value = AssistantState.Idle
+        }
+        if (BhavnaServiceBridge.serviceAssistantState.value is AssistantState.Error) {
+            BhavnaServiceBridge.updateAssistantState(AssistantState.Idle)
         }
     }
 
     fun selectOrbColor(theme: OrbColorTheme) {
+        BhavnaServiceBridge.updatePreferences(theme = theme)
         viewModelScope.launch {
             repository.updateOrbColor(theme).onFailure {
                 _bannerMessage.value = it.localizedMessage ?: "Could not save theme color."
             }
+        }
+    }
+
+    fun selectLanguage(language: BhavnaLanguage, context: Context? = null) {
+        BhavnaServiceBridge.updatePreferences(language = language)
+        viewModelScope.launch {
+            localPrefs.setSelectedLanguage(language)
+            repository.updateLanguage(language).onFailure {
+                _bannerMessage.value = it.localizedMessage ?: "Could not save language."
+            }
+            if (context != null) {
+                BhavnaServiceBridge.notifyConfigChanged(context)
+            }
+        }
+    }
+
+    fun setContinuousListeningEnabled(context: Context, enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                voiceEngine.cancelListening()
+                _assistantState.value = AssistantState.Idle
+            }
+            localPrefs.setContinuousListeningEnabled(enabled)
+            repository.updateFeatureToggle("continuousListeningEnabled", enabled).onFailure {
+                _bannerMessage.value = it.localizedMessage ?: "Could not update continuous voice setting."
+            }
+            val floatingEnabled = uiState.value.profile.floatingPanelEnabled &&
+                BhavnaServiceBridge.canDrawOverlays(context)
+            BhavnaServiceBridge.startOrUpdateService(
+                context = context,
+                continuousListening = enabled,
+                floatingPanel = floatingEnabled
+            )
+        }
+    }
+
+    fun setFloatingPanelEnabled(context: Context, enabled: Boolean) {
+        viewModelScope.launch {
+            localPrefs.setFloatingPanelEnabled(enabled)
+            repository.updateFeatureToggle("floatingPanelEnabled", enabled).onFailure {
+                _bannerMessage.value = it.localizedMessage ?: "Could not update floating panel setting."
+            }
+            val continuous = uiState.value.profile.continuousListeningEnabled
+            BhavnaServiceBridge.startOrUpdateService(
+                context = context,
+                continuousListening = continuous,
+                floatingPanel = enabled
+            )
+        }
+    }
+
+    fun stopForegroundAssistant(context: Context) {
+        viewModelScope.launch {
+            localPrefs.setContinuousListeningEnabled(false)
+            localPrefs.setFloatingPanelEnabled(false)
+            repository.updateFeatureToggle("continuousListeningEnabled", false)
+            repository.updateFeatureToggle("floatingPanelEnabled", false)
+            BhavnaServiceBridge.stopService(context)
         }
     }
 
@@ -275,9 +365,14 @@ class BhavnaViewModel(
         }
     }
 
-    fun toggleTtsMuted() {
+    fun toggleTtsMuted(context: Context? = null) {
         val next = !uiState.value.ttsMuted
         if (next) voiceEngine.stopSpeaking()
+        if (context != null && BhavnaServiceBridge.isServiceRunning.value) {
+            BhavnaServiceBridge.toggleMute(context)
+        } else {
+            BhavnaServiceBridge.updateMuted(next)
+        }
         viewModelScope.launch {
             localPrefs.setTtsMuted(next)
         }
@@ -287,12 +382,16 @@ class BhavnaViewModel(
         firstName: String,
         lastName: String,
         voice: VoiceOption,
+        language: BhavnaLanguage,
         apiKey: String,
         memoryText: String,
         avatarUri: String?
     ) {
         viewModelScope.launch {
             localPrefs.setOptionalApiKey(apiKey)
+            localPrefs.setSelectedLanguage(language)
+            BhavnaServiceBridge.updatePreferences(language = language, voice = voice)
+            repository.updateLanguage(language)
             repository.saveProfile(
                 firstName = firstName,
                 lastName = lastName,

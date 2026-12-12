@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.model.BhavnaLanguage
 import com.example.model.ReminderItem
 import com.example.model.RoutineItem
 import com.example.model.SavedMemory
@@ -158,6 +159,7 @@ class BhavnaRepository(
                     if (cleanEmail != null) put("email", cleanEmail)
                     put("voiceId", VoiceOption.PUCK.id)
                     put("orbColor", OrbColorTheme.EMERALD_PULSE.id)
+                    put("languageId", BhavnaLanguage.AUTO.id)
                     put("memoryText", "")
                     if (cleanPhoto != null) put("avatarUri", cleanPhoto)
                     put("screenReadingEnabled", false)
@@ -166,6 +168,8 @@ class BhavnaRepository(
                     put("bubbleOnHeyBhavnaEnabled", true)
                     put("callAssistantEnabled", false)
                     put("notificationAccessEnabled", false)
+                    put("continuousListeningEnabled", false)
+                    put("floatingPanelEnabled", false)
                     put("createdAt", FieldValue.serverTimestamp())
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
@@ -276,6 +280,27 @@ class BhavnaRepository(
         }
     }
 
+    suspend fun updateLanguage(language: BhavnaLanguage): Result<Unit> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            val userDoc = db.collection("users").document(uid)
+            path = userDoc.path
+            userDoc.update(
+                mapOf(
+                    "languageId" to language.id,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateFeatureToggle(fieldName: String, enabled: Boolean): Result<Unit> {
         val allowedFields = setOf(
             "screenReadingEnabled",
@@ -283,7 +308,9 @@ class BhavnaRepository(
             "heyBhavnaEnabled",
             "bubbleOnHeyBhavnaEnabled",
             "callAssistantEnabled",
-            "notificationAccessEnabled"
+            "notificationAccessEnabled",
+            "continuousListeningEnabled",
+            "floatingPanelEnabled"
         )
         require(fieldName in allowedFields) { "Unsupported toggle field: $fieldName" }
         var path = "users"

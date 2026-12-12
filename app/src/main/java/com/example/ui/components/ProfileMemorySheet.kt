@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Psychology
@@ -81,6 +84,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.model.BhavnaLanguage
 import com.example.model.DiagnosticCheck
 import com.example.model.ReminderItem
 import com.example.model.RoutineItem
@@ -95,6 +99,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileMemorySheet(
     profile: UserProfile,
@@ -111,6 +116,7 @@ fun ProfileMemorySheet(
         firstName: String,
         lastName: String,
         voice: VoiceOption,
+        language: BhavnaLanguage,
         apiKey: String,
         memoryText: String,
         avatarUri: String?
@@ -136,6 +142,7 @@ fun ProfileMemorySheet(
     var firstName by remember(profile.firstName) { mutableStateOf(profile.firstName) }
     var lastName by remember(profile.lastName) { mutableStateOf(profile.lastName) }
     var selectedVoice by remember(profile.voiceId) { mutableStateOf(profile.resolvedVoice) }
+    var selectedLanguage by remember(profile.languageId) { mutableStateOf(profile.resolvedLanguage) }
     var apiKey by remember(optionalApiKey) { mutableStateOf(optionalApiKey) }
     var showApiKey by remember { mutableStateOf(false) }
     var memoryText by remember(profile.memoryText) { mutableStateOf(profile.memoryText) }
@@ -412,6 +419,65 @@ fun ProfileMemorySheet(
                                         Text(
                                             text = option.label,
                                             style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) TextPrimary else TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Language & Dialect selector
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Language,
+                                    contentDescription = null,
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Speech & Reply Language",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = selectedLanguage.nativeLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = activeTheme.primaryGlow
+                                )
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BhavnaLanguage.entries.forEach { langOption ->
+                                    val selected = langOption == selectedLanguage
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (selected) activeTheme.accent.copy(alpha = 0.22f)
+                                                else Color(0xFF1A221E)
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (selected) activeTheme.primaryGlow else GlassBorder,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { selectedLanguage = langOption }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                                            .testTag("profile_language_${langOption.id}")
+                                    ) {
+                                        Text(
+                                            text = "${langOption.displayName} (${langOption.nativeLabel})",
+                                            style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (selected) TextPrimary else TextSecondary
                                         )
@@ -832,6 +898,7 @@ fun ProfileMemorySheet(
                                         firstName,
                                         lastName,
                                         selectedVoice,
+                                        selectedLanguage,
                                         apiKey,
                                         memoryText,
                                         avatarUri

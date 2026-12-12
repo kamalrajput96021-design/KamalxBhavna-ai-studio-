@@ -30,7 +30,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.model.BhavnaLanguage
 import com.example.model.UserProfile
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.OrbColorTheme
@@ -58,20 +61,33 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+private enum class OverflowSubmenu {
+    MAIN,
+    COLOUR,
+    LANGUAGE
+}
+
 @Composable
 fun BhavnaOverflowMenu(
     profile: UserProfile,
     activeTheme: OrbColorTheme,
+    continuousListeningActive: Boolean,
+    floatingPanelVisible: Boolean,
     onSelectOrbColor: (OrbColorTheme) -> Unit,
+    onSelectLanguage: (BhavnaLanguage) -> Unit,
+    onToggleContinuousService: (Boolean) -> Unit,
+    onToggleFloatingPanel: (Boolean) -> Unit,
+    onOpenPermissions: () -> Unit,
     onToggleFeature: (fieldName: String, enabled: Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showColourSubmenu by remember { mutableStateOf(false) }
+    var activeSubmenu by remember { mutableStateOf(OverflowSubmenu.MAIN) }
+    val selectedLanguage = profile.resolvedLanguage
 
     BackHandler {
-        if (showColourSubmenu) {
-            showColourSubmenu = false
+        if (activeSubmenu != OverflowSubmenu.MAIN) {
+            activeSubmenu = OverflowSubmenu.MAIN
         } else {
             onDismiss()
         }
@@ -95,8 +111,8 @@ fun BhavnaOverflowMenu(
             color = Color(0xE8131B18),
             tonalElevation = 8.dp,
             modifier = Modifier
-                .widthIn(min = 268.dp, max = 324.dp)
-                .heightIn(max = 540.dp)
+                .widthIn(min = 276.dp, max = 336.dp)
+                .heightIn(max = 580.dp)
                 .border(1.dp, GlassBorder, RoundedCornerShape(22.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -105,53 +121,143 @@ fun BhavnaOverflowMenu(
                 )
         ) {
             AnimatedContent(
-                targetState = showColourSubmenu,
+                targetState = activeSubmenu,
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
                 label = "overflow_menu_content"
-            ) { isColourPage ->
-                if (!isColourPage) {
-                    Column(
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp)
-                    ) {
-                        Row(
+            ) { submenu ->
+                when (submenu) {
+                    OverflowSubmenu.MAIN -> {
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showColourSubmenu = true }
-                                .padding(horizontal = 18.dp, vertical = 14.dp)
-                                .testTag("menu_colour_row"),
-                            verticalAlignment = Alignment.CenterVertically
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Palette,
-                                contentDescription = "Colour theme",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = "Colour",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(activeTheme.dotColor)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = "Open colour list",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                                    .fillMaxWidth()
+                                    .clickable { activeSubmenu = OverflowSubmenu.COLOUR }
+                                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                                    .testTag("menu_colour_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Palette,
+                                    contentDescription = "Colour theme",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Colour",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(activeTheme.dotColor)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = "Open colour list",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
 
-                        HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { activeSubmenu = OverflowSubmenu.LANGUAGE }
+                                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                                    .testTag("menu_language_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Language,
+                                    contentDescription = "Language",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Language",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = selectedLanguage.nativeLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = activeTheme.primaryGlow
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = "Open language list",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onDismiss()
+                                        onOpenPermissions()
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 13.dp)
+                                    .testTag("menu_permissions_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Security,
+                                    contentDescription = "App permissions",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "App permissions",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = "Review permissions",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
+
+                            MenuToggleRow(
+                                title = "Continuous voice service",
+                                subtitle = "Foreground service for continuous hands-free speech recognition",
+                                statusNote = if (continuousListeningActive) "Foreground listening active." else null,
+                                checked = continuousListeningActive,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_continuous_service",
+                                onCheckedChange = onToggleContinuousService
+                            )
+
+                            MenuToggleRow(
+                                title = "Floating panel",
+                                subtitle = "Floating bar with Mute, Stop & Open App controls over other apps",
+                                statusNote = if (floatingPanelVisible) "Floating panel visible." else null,
+                                checked = floatingPanelVisible,
+                                accent = activeTheme.accent,
+                                testTag = "toggle_floating_panel",
+                                onCheckedChange = onToggleFloatingPanel
+                            )
+
+                            HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
 
                         MenuToggleRow(
                             title = "Screen reading",
@@ -226,79 +332,158 @@ fun BhavnaOverflowMenu(
                             color = TextMuted,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                         )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showColourSubmenu = false }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("colour_back_button"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                contentDescription = "Back to menu",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Colour",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
                         }
+                    }
 
-                        HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        OrbColorTheme.entries.forEach { themeOption ->
-                            val isSelected = themeOption == activeTheme
+                    OverflowSubmenu.COLOUR -> {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (isSelected) Color.White.copy(alpha = 0.14f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable {
-                                        onSelectOrbColor(themeOption)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 13.dp)
-                                    .testTag("colour_option_${themeOption.id}"),
+                                    .clickable { activeSubmenu = OverflowSubmenu.MAIN }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("colour_back_button"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(themeOption.dotColor)
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                    contentDescription = "Back to menu",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(22.dp)
                                 )
-                                Spacer(modifier = Modifier.width(14.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = themeOption.displayName,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = TextPrimary,
-                                    modifier = Modifier.weight(1f)
+                                    text = "Colour",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
                                 )
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected",
-                                        tint = TextPrimary,
-                                        modifier = Modifier.size(18.dp)
+                            }
+
+                            HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            OrbColorTheme.entries.forEach { themeOption ->
+                                val isSelected = themeOption == activeTheme
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (isSelected) Color.White.copy(alpha = 0.14f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            onSelectOrbColor(themeOption)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 13.dp)
+                                        .testTag("colour_option_${themeOption.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(themeOption.dotColor)
                                     )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Text(
+                                        text = themeOption.displayName,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = TextPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
+                            Spacer(modifier = Modifier.height(6.dp))
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+
+                    OverflowSubmenu.LANGUAGE -> {
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { activeSubmenu = OverflowSubmenu.MAIN }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("language_back_button"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                    contentDescription = "Back to menu",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Language",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                            }
+
+                            HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            BhavnaLanguage.entries.forEach { langOption ->
+                                val isSelected = langOption == selectedLanguage
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (isSelected) Color.White.copy(alpha = 0.14f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            onSelectLanguage(langOption)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                                        .testTag("language_option_${langOption.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = langOption.displayName,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = TextPrimary
+                                        )
+                                        Text(
+                                            text = langOption.nativeLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isSelected) activeTheme.primaryGlow else TextSecondary
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = activeTheme.primaryGlow,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
                     }
                 }
             }

@@ -24,6 +24,7 @@ function validProfilePayload(uid, now) {
     email: "kamal@example.com",
     voiceId: "PUCK",
     orbColor: "EMERALD_PULSE",
+    languageId: "AUTO",
     memoryText: "Always reply concisely.",
     screenReadingEnabled: false,
     screenControlEnabled: false,
@@ -31,6 +32,8 @@ function validProfilePayload(uid, now) {
     bubbleOnHeyBhavnaEnabled: true,
     callAssistantEnabled: false,
     notificationAccessEnabled: false,
+    continuousListeningEnabled: false,
+    floatingPanelEnabled: false,
     createdAt: now,
     updatedAt: now,
   };
@@ -131,6 +134,24 @@ test("Authenticated owner can create, read, and partially update own profile", a
     profileRef.update({
       email: 12345,
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Accept supported regional language and service toggles
+  await assertSucceeds(
+    profileRef.update({
+      languageId: "MARWADI",
+      continuousListeningEnabled: true,
+      floatingPanelEnabled: true,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Reject unsupported languageId
+  await assertFails(
+    profileRef.update({
+      languageId: "KLINGON",
+      updatedAt: new Date(Date.now() - 100),
     })
   );
 });

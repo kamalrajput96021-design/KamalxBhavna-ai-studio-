@@ -38,6 +38,22 @@
           ],
           "description": "Selected orb visual color theme."
         },
+        "languageId": {
+          "type": "string",
+          "enum": [
+            "AUTO",
+            "HINDI",
+            "ENGLISH",
+            "MARWADI",
+            "GUJARATI",
+            "MARATHI",
+            "TELUGU",
+            "BENGALI",
+            "BIHARI",
+            "MALVI"
+          ],
+          "description": "Preferred assistant speech and response language or dialect."
+        },
         "memoryText": {
           "type": "string",
           "description": "Freeform persistent memory instructions Bhavna always remembers about the user."
@@ -69,6 +85,14 @@
         "notificationAccessEnabled": {
           "type": "boolean",
           "description": "Whether Notification access preference is enabled."
+        },
+        "continuousListeningEnabled": {
+          "type": "boolean",
+          "description": "Whether foreground continuous speech recognition is enabled."
+        },
+        "floatingPanelEnabled": {
+          "type": "boolean",
+          "description": "Whether the floating overlay control panel is enabled."
         },
         "createdAt": {
           "type": "string",

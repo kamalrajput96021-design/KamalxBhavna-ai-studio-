@@ -35,6 +35,101 @@ enum class VoiceOption(
     }
 }
 
+enum class BhavnaLanguage(
+    val id: String,
+    val displayName: String,
+    val nativeLabel: String,
+    val speechLocaleTag: String,
+    val ttsLocaleTag: String,
+    val aiPromptInstruction: String
+) {
+    AUTO(
+        id = "AUTO",
+        displayName = "Auto (Multi-language)",
+        nativeLabel = "Auto",
+        speechLocaleTag = "hi-IN",
+        ttsLocaleTag = "hi-IN",
+        aiPromptInstruction = "Respond naturally in the same language or dialect the user speaks (Hindi, English, Marwadi, Gujarati, Marathi, Telugu, Bengali, Bihari/Bhojpuri, or Malvi)."
+    ),
+    HINDI(
+        id = "HINDI",
+        displayName = "Hindi",
+        nativeLabel = "हिन्दी",
+        speechLocaleTag = "hi-IN",
+        ttsLocaleTag = "hi-IN",
+        aiPromptInstruction = "Respond in natural, warm conversational Hindi (हिन्दी)."
+    ),
+    ENGLISH(
+        id = "ENGLISH",
+        displayName = "English",
+        nativeLabel = "English",
+        speechLocaleTag = "en-IN",
+        ttsLocaleTag = "en-IN",
+        aiPromptInstruction = "Respond in natural, clear conversational English."
+    ),
+    MARWADI(
+        id = "MARWADI",
+        displayName = "Marwadi",
+        nativeLabel = "मारवाड़ी",
+        speechLocaleTag = "hi-IN",
+        ttsLocaleTag = "hi-IN",
+        aiPromptInstruction = "Understand and respond naturally in Marwadi (मारवाड़ी / Rajasthani) dialect with a warm tone."
+    ),
+    GUJARATI(
+        id = "GUJARATI",
+        displayName = "Gujarati",
+        nativeLabel = "ગુજરાતી",
+        speechLocaleTag = "gu-IN",
+        ttsLocaleTag = "gu-IN",
+        aiPromptInstruction = "Respond in natural, warm conversational Gujarati (ગુજરાતી)."
+    ),
+    MARATHI(
+        id = "MARATHI",
+        displayName = "Marathi",
+        nativeLabel = "मराठी",
+        speechLocaleTag = "mr-IN",
+        ttsLocaleTag = "mr-IN",
+        aiPromptInstruction = "Respond in natural, warm conversational Marathi (मराठी)."
+    ),
+    TELUGU(
+        id = "TELUGU",
+        displayName = "Telugu",
+        nativeLabel = "తెలుగు",
+        speechLocaleTag = "te-IN",
+        ttsLocaleTag = "te-IN",
+        aiPromptInstruction = "Respond in natural, warm conversational Telugu (తెలుగు)."
+    ),
+    BENGALI(
+        id = "BENGALI",
+        displayName = "Bengali",
+        nativeLabel = "বাংলা",
+        speechLocaleTag = "bn-IN",
+        ttsLocaleTag = "bn-IN",
+        aiPromptInstruction = "Respond in natural, warm conversational Bengali (বাংলা)."
+    ),
+    BIHARI(
+        id = "BIHARI",
+        displayName = "Bihari",
+        nativeLabel = "बिहारी / भोजपुरी",
+        speechLocaleTag = "hi-IN",
+        ttsLocaleTag = "hi-IN",
+        aiPromptInstruction = "Understand and respond naturally in Bihari (Bhojpuri / Magahi / Maithili) dialect with a warm, respectful tone."
+    ),
+    MALVI(
+        id = "MALVI",
+        displayName = "Malvi",
+        nativeLabel = "मालवी",
+        speechLocaleTag = "hi-IN",
+        ttsLocaleTag = "hi-IN",
+        aiPromptInstruction = "Understand and respond naturally in Malvi (मालवी) dialect with a warm, friendly tone."
+    );
+
+    companion object {
+        fun fromId(raw: String?): BhavnaLanguage =
+            entries.firstOrNull { it.id == raw || it.name == raw } ?: AUTO
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -45,6 +140,7 @@ data class UserProfile(
     val email: String = "",
     val voiceId: String = VoiceOption.PUCK.id,
     val orbColor: String = OrbColorTheme.EMERALD_PULSE.id,
+    val languageId: String = BhavnaLanguage.AUTO.id,
     val memoryText: String = "",
     val avatarUri: String? = null,
     val screenReadingEnabled: Boolean = false,
@@ -53,6 +149,8 @@ data class UserProfile(
     val bubbleOnHeyBhavnaEnabled: Boolean = true,
     val callAssistantEnabled: Boolean = false,
     val notificationAccessEnabled: Boolean = false,
+    val continuousListeningEnabled: Boolean = false,
+    val floatingPanelEnabled: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -61,6 +159,9 @@ data class UserProfile(
 
     val resolvedOrbTheme: OrbColorTheme
         get() = OrbColorTheme.fromId(orbColor)
+
+    val resolvedLanguage: BhavnaLanguage
+        get() = BhavnaLanguage.fromId(languageId)
 }
 
 @Keep

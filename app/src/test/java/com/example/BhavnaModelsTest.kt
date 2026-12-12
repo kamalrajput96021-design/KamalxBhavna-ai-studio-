@@ -28,11 +28,37 @@ class BhavnaModelsTest {
     }
 
     @Test
-    fun `user profile defaults match Emerald Pulse and Male Puck`() {
+    fun `user profile defaults match Emerald Pulse, Male Puck, and Auto language`() {
         val profile = UserProfile()
         assertEquals(OrbColorTheme.EMERALD_PULSE, profile.resolvedOrbTheme)
         assertEquals(VoiceOption.PUCK, profile.resolvedVoice)
+        assertEquals(com.example.model.BhavnaLanguage.AUTO, profile.resolvedLanguage)
         assertEquals(true, profile.heyBhavnaEnabled)
         assertEquals(true, profile.bubbleOnHeyBhavnaEnabled)
+    }
+
+    @Test
+    fun `all requested regional languages resolve cleanly`() {
+        val expectedIds = listOf(
+            "AUTO", "HINDI", "ENGLISH", "MARWADI", "GUJARATI",
+            "MARATHI", "TELUGU", "BENGALI", "BIHARI", "MALVI"
+        )
+        assertEquals(expectedIds, com.example.model.BhavnaLanguage.entries.map { it.id })
+        assertEquals(
+            com.example.model.BhavnaLanguage.MARWADI,
+            com.example.model.BhavnaLanguage.fromId("MARWADI")
+        )
+        assertEquals(
+            com.example.model.BhavnaLanguage.MALVI,
+            com.example.model.BhavnaLanguage.fromId("MALVI")
+        )
+        assertEquals(
+            com.example.model.BhavnaLanguage.BIHARI,
+            com.example.model.BhavnaLanguage.fromId("BIHARI")
+        )
+        assertEquals(
+            com.example.model.BhavnaLanguage.AUTO,
+            com.example.model.BhavnaLanguage.fromId("UNKNOWN_LANG")
+        )
     }
 }

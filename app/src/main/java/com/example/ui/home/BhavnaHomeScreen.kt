@@ -4,7 +4,11 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Keyboard
@@ -62,6 +68,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,18 +86,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.firebase.getAppCheckDebugToken
 import com.example.model.AssistantState
+import com.example.service.BhavnaServiceBridge
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.BhavnaOrb
 import com.example.ui.components.BhavnaOverflowMenu
 import com.example.ui.components.BhavnaWaveformPromptRow
+import com.example.ui.components.PermissionConsentDialog
+import com.example.ui.components.PermissionRequestTarget
+import com.example.ui.components.PermissionSnapshot
 import com.example.ui.components.ProfileMemorySheet
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.GlassBorder
@@ -102,6 +115,31 @@ import com.example.viewmodel.BhavnaViewModel
 import com.example.viewmodel.SyncState
 import kotlinx.coroutines.launch
 
+private enum class PendingPermissionAction {
+    NONE,
+    START_SINGLE_VOICE,
+    ENABLE_CONTINUOUS_SERVICE,
+    ENABLE_FLOATING_PANEL
+}
+
+private fun readPermissionSnapshot(context: Context): PermissionSnapshot {
+    val micGranted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    val notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    val overlayGranted = BhavnaServiceBridge.canDrawOverlays(context)
+    return PermissionSnapshot(
+        micGranted = micGranted,
+        notificationsGranted = notificationsGranted,
+        overlayGranted = overlayGranted
+    )
+}
+
 @Composable
 fun BhavnaHomeScreen(
     viewModel: BhavnaViewModel,
@@ -109,6 +147,7 @@ fun BhavnaHomeScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -121,13 +160,69 @@ fun BhavnaHomeScreen(
     val selfTestResults by viewModel.selfTestResults.collectAsStateWithLifecycle()
     val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
 
+    val continuousListeningActive by viewModel.continuousListeningActive.collectAsStateWithLifecycle()
+    val floatingPanelVisible by viewModel.floatingPanelVisible.collectAsStateWithLifecycle()
+    val serviceAssistantState by viewModel.serviceAssistantState.collectAsStateWithLifecycle()
+    val servicePartialTranscript by viewModel.servicePartialTranscript.collectAsStateWithLifecycle()
+    val serviceAudioLevel by viewModel.serviceAudioLevel.collectAsStateWithLifecycle()
+    val serviceLastTurn by viewModel.serviceLastTurn.collectAsStateWithLifecycle()
+
+    val useServiceState = continuousListeningActive && assistantState is AssistantState.Idle
+    val effectiveAssistantState = if (useServiceState) serviceAssistantState else assistantState
+    val effectivePartialTranscript = if (useServiceState) servicePartialTranscript else partialTranscript
+    val effectiveAudioLevel = if (useServiceState) serviceAudioLevel else audioLevel
+    val effectiveLastTurn = lastTurn ?: serviceLastTurn
+
     val activeTheme = uiState.profile.resolvedOrbTheme
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
     var showTextComposer by remember { mutableStateOf(false) }
     var draftPrompt by remember { mutableStateOf("") }
 
+    var permissionSnapshot by remember { mutableStateOf(readPermissionSnapshot(context)) }
+    var consentTarget by remember { mutableStateOf<PermissionRequestTarget?>(null) }
+    var pendingAction by remember { mutableStateOf(PendingPermissionAction.NONE) }
+
     val snackbarHostState = remember { SnackbarHostState() }
+
+    fun completePendingActionIfReady(updated: PermissionSnapshot) {
+        when (pendingAction) {
+            PendingPermissionAction.START_SINGLE_VOICE -> {
+                if (updated.micGranted) {
+                    consentTarget = null
+                    pendingAction = PendingPermissionAction.NONE
+                    viewModel.startVoiceCapture()
+                }
+            }
+            PendingPermissionAction.ENABLE_CONTINUOUS_SERVICE -> {
+                if (updated.allRequiredForServiceGranted) {
+                    consentTarget = null
+                    pendingAction = PendingPermissionAction.NONE
+                    viewModel.setContinuousListeningEnabled(context, true)
+                }
+            }
+            PendingPermissionAction.ENABLE_FLOATING_PANEL -> {
+                if (updated.allGranted) {
+                    consentTarget = null
+                    pendingAction = PendingPermissionAction.NONE
+                    viewModel.setFloatingPanelEnabled(context, true)
+                }
+            }
+            PendingPermissionAction.NONE -> Unit
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val refreshed = readPermissionSnapshot(context)
+                permissionSnapshot = refreshed
+                completePendingActionIfReady(refreshed)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage
@@ -137,24 +232,100 @@ fun BhavnaHomeScreen(
         }
     }
 
-    var hasMicPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        hasMicPermission = granted
+        val updated = readPermissionSnapshot(context)
+        permissionSnapshot = updated
         if (granted) {
+            completePendingActionIfReady(updated)
+        } else {
+            if (pendingAction == PendingPermissionAction.START_SINGLE_VOICE) {
+                consentTarget = null
+                pendingAction = PendingPermissionAction.NONE
+                showTextComposer = true
+            }
+            scope.launch {
+                snackbarHostState.showSnackbar("Microphone permission was not granted. You can type or allow later.")
+            }
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val updated = readPermissionSnapshot(context)
+        permissionSnapshot = updated
+        if (granted) {
+            completePendingActionIfReady(updated)
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Notification permission is needed to control the foreground service.")
+            }
+        }
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val updated = readPermissionSnapshot(context)
+        permissionSnapshot = updated
+        if (updated.overlayGranted) {
+            completePendingActionIfReady(updated)
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Overlay permission is required for the floating panel.")
+            }
+        }
+    }
+
+    fun requestSingleVoiceOrConsent() {
+        val snapshot = readPermissionSnapshot(context)
+        permissionSnapshot = snapshot
+        if (snapshot.micGranted) {
             viewModel.startVoiceCapture()
         } else {
-            showTextComposer = true
-            viewModel.dismissBanner()
+            pendingAction = PendingPermissionAction.START_SINGLE_VOICE
+            consentTarget = PermissionRequestTarget.MICROPHONE
+        }
+    }
+
+    fun handleContinuousServiceToggle(enabled: Boolean) {
+        if (!enabled) {
+            viewModel.setContinuousListeningEnabled(context, false)
+            return
+        }
+        val snapshot = readPermissionSnapshot(context)
+        permissionSnapshot = snapshot
+        if (snapshot.allRequiredForServiceGranted) {
+            viewModel.setContinuousListeningEnabled(context, true)
+        } else {
+            pendingAction = PendingPermissionAction.ENABLE_CONTINUOUS_SERVICE
+            consentTarget = if (!snapshot.micGranted) {
+                PermissionRequestTarget.ALL_ASSISTANT_PERMISSIONS
+            } else {
+                PermissionRequestTarget.NOTIFICATIONS
+            }
+        }
+    }
+
+    fun handleFloatingPanelToggle(enabled: Boolean) {
+        if (!enabled) {
+            viewModel.setFloatingPanelEnabled(context, false)
+            return
+        }
+        val snapshot = readPermissionSnapshot(context)
+        permissionSnapshot = snapshot
+        when {
+            snapshot.allGranted -> viewModel.setFloatingPanelEnabled(context, true)
+            snapshot.allRequiredForServiceGranted && !snapshot.overlayGranted -> {
+                pendingAction = PendingPermissionAction.ENABLE_FLOATING_PANEL
+                consentTarget = PermissionRequestTarget.FLOATING_OVERLAY
+            }
+            else -> {
+                pendingAction = PendingPermissionAction.ENABLE_FLOATING_PANEL
+                consentTarget = PermissionRequestTarget.ALL_ASSISTANT_PERMISSIONS
+            }
         }
     }
 
@@ -196,95 +367,175 @@ fun BhavnaHomeScreen(
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     // Top Bar: Avatar | "Bhavna" Pill | 3-Dot Overflow
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(GlassCardFill)
-                                .border(1.2.dp, GlassBorder, CircleShape)
-                                .clickable { showProfileSheet = true }
-                                .testTag("profile_avatar_button"),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val avatar = uiState.profile.avatarUri
-                            if (!avatar.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = avatar,
-                                    contentDescription = "Open Profile and Memory",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = "Open Profile and Memory",
-                                    tint = TextPrimary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = CircleShape,
-                            color = GlassCardFill,
-                            modifier = Modifier
-                                .border(1.dp, GlassBorder, CircleShape)
-                                .clickable { showProfileSheet = true }
-                                .testTag("bhavna_title_pill")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Bhavna",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextPrimary
-                                )
-                                if (uiState.profile.heyBhavnaEnabled) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(activeTheme.primaryGlow)
-                                    )
-                                }
-                            }
-                        }
-
-                        Box(contentAlignment = Alignment.TopEnd) {
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .background(GlassCardFill)
                                     .border(1.2.dp, GlassBorder, CircleShape)
-                                    .clickable { showOverflowMenu = !showOverflowMenu }
-                                    .testTag("menu_button"),
+                                    .clickable { showProfileSheet = true }
+                                    .testTag("profile_avatar_button"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Assistant settings menu",
-                                    tint = TextPrimary,
-                                    modifier = Modifier.size(22.dp)
+                                val avatar = uiState.profile.avatarUri
+                                if (!avatar.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = avatar,
+                                        contentDescription = "Open Profile and Memory",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = "Open Profile and Memory",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = GlassCardFill,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .border(1.dp, GlassBorder, CircleShape)
+                                    .clickable { showProfileSheet = true }
+                                    .testTag("bhavna_title_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Bhavna",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    if (uiState.profile.heyBhavnaEnabled || continuousListeningActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(activeTheme.primaryGlow)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(GlassCardFill)
+                                        .border(1.2.dp, GlassBorder, CircleShape)
+                                        .clickable { showOverflowMenu = !showOverflowMenu }
+                                        .testTag("menu_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Assistant settings menu",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = (-3).dp, y = 3.dp)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(activeTheme.accent)
+                                        .border(1.5.dp, bgTop, CircleShape)
                                 )
                             }
-                            Box(
+                        }
+
+                        // Compact Language + Active Background Service Strip
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0x66121B17),
                                 modifier = Modifier
-                                    .offset(x = (-3).dp, y = 3.dp)
-                                    .size(10.dp)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .border(1.dp, GlassBorder, CircleShape)
                                     .clip(CircleShape)
-                                    .background(activeTheme.accent)
-                                    .border(1.5.dp, bgTop, CircleShape)
-                            )
+                                    .clickable { showOverflowMenu = true }
+                                    .testTag("active_language_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Language,
+                                        contentDescription = "Selected language",
+                                        tint = activeTheme.primaryGlow,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = uiState.profile.resolvedLanguage.nativeLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextPrimary
+                                    )
+                                }
+                            }
+
+                            if (continuousListeningActive || floatingPanelVisible) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = activeTheme.accent.copy(alpha = 0.16f),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .border(1.dp, activeTheme.primaryGlow.copy(alpha = 0.5f), CircleShape)
+                                        .clip(CircleShape)
+                                        .clickable { viewModel.stopForegroundAssistant(context) }
+                                        .testTag("stop_foreground_service_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        val modeText = when {
+                                            continuousListeningActive && floatingPanelVisible -> "Live + Panel"
+                                            continuousListeningActive -> "Live Mic"
+                                            else -> "Panel On"
+                                        }
+                                        Text(
+                                            text = "$modeText • Stop",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = activeTheme.primaryGlow
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.Stop,
+                                            contentDescription = "Stop background assistant",
+                                            tint = activeTheme.primaryGlow,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -298,25 +549,25 @@ fun BhavnaHomeScreen(
                     ) {
                         BhavnaOrb(
                             theme = activeTheme,
-                            assistantState = assistantState,
-                            audioLevel = audioLevel,
+                            assistantState = effectiveAssistantState,
+                            audioLevel = effectiveAudioLevel,
                             orbSize = orbDimension,
                             onClick = {
-                                if (hasMicPermission) {
-                                    viewModel.startVoiceCapture()
+                                if (continuousListeningActive) {
+                                    viewModel.stopForegroundAssistant(context)
                                 } else {
-                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    requestSingleVoiceOrConsent()
                                 }
                             }
                         )
 
-                        val captionContent: String? = when (val st = assistantState) {
-                            is AssistantState.Listening -> partialTranscript.takeIf { it.isNotBlank() }
+                        val captionContent: String? = when (val st = effectiveAssistantState) {
+                            is AssistantState.Listening -> effectivePartialTranscript.takeIf { it.isNotBlank() }
                             is AssistantState.Thinking -> "Thinking..."
                             is AssistantState.Streaming -> st.partialText
                             is AssistantState.Speaking -> st.text
                             is AssistantState.Error -> st.message
-                            AssistantState.Idle -> lastTurn?.assistantReply
+                            AssistantState.Idle -> effectiveLastTurn?.assistantReply
                         }
 
                         val syncErrorMsg = (uiState.syncState as? SyncState.Error)?.message
@@ -326,7 +577,7 @@ fun BhavnaHomeScreen(
                             enter = fadeIn(),
                             exit = fadeOut()
                         ) {
-                            val isError = assistantState is AssistantState.Error || !syncErrorMsg.isNullOrBlank()
+                            val isError = effectiveAssistantState is AssistantState.Error || !syncErrorMsg.isNullOrBlank()
                             val displayMessage = syncErrorMsg ?: captionContent.orEmpty()
                             val appCheckDebugToken = remember(isError, displayMessage) {
                                 if (isError && displayMessage.contains("App Check", ignoreCase = true)) {
@@ -360,8 +611,8 @@ fun BhavnaHomeScreen(
                                             .verticalScroll(rememberScrollState()),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        lastTurn?.let { turn ->
-                                            if (assistantState is AssistantState.Idle) {
+                                        effectiveLastTurn?.let { turn ->
+                                            if (effectiveAssistantState is AssistantState.Idle) {
                                                 Text(
                                                     text = "You: ${turn.userPrompt}",
                                                     style = MaterialTheme.typography.bodySmall,
@@ -403,13 +654,13 @@ fun BhavnaHomeScreen(
                                                 Text("Copy debug token")
                                             }
                                         }
-                                        if (assistantState is AssistantState.Idle && lastTurn != null) {
+                                        if (effectiveAssistantState is AssistantState.Idle && effectiveLastTurn != null) {
                                             val extras = buildList {
-                                                if (lastTurn!!.savedMemories.isNotEmpty()) {
-                                                    add("Saved ${lastTurn!!.savedMemories.size} memory")
+                                                if (effectiveLastTurn.savedMemories.isNotEmpty()) {
+                                                    add("Saved ${effectiveLastTurn.savedMemories.size} memory")
                                                 }
-                                                if (lastTurn!!.addedReminders.isNotEmpty()) {
-                                                    add("Added ${lastTurn!!.addedReminders.size} reminder")
+                                                if (effectiveLastTurn.addedReminders.isNotEmpty()) {
+                                                    add("Added ${effectiveLastTurn.addedReminders.size} reminder")
                                                 }
                                             }
                                             if (extras.isNotEmpty()) {
@@ -424,13 +675,13 @@ fun BhavnaHomeScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     IconButton(
                                         onClick = { viewModel.clearLastTurn() },
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = "Clear caption",
                                             tint = TextSecondary,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -484,7 +735,7 @@ fun BhavnaHomeScreen(
                                         decorationBox = { innerTextField ->
                                             if (draftPrompt.isEmpty()) {
                                                 Text(
-                                                    text = "Ask Bhavna anything...",
+                                                    text = "Ask Bhavna in ${uiState.profile.resolvedLanguage.displayName}...",
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = TextMuted
                                                 )
@@ -500,8 +751,10 @@ fun BhavnaHomeScreen(
                                             }
                                         },
                                         enabled = draftPrompt.isNotBlank() &&
-                                            assistantState !is AssistantState.Thinking,
-                                        modifier = Modifier.testTag("send_prompt_button")
+                                            effectiveAssistantState !is AssistantState.Thinking,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("send_prompt_button")
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.Send,
@@ -513,20 +766,27 @@ fun BhavnaHomeScreen(
                             }
                         }
 
-                        val statusLabel = when (assistantState) {
-                            AssistantState.Idle -> "Tap the mic to start"
-                            AssistantState.Listening -> "Listening..."
-                            AssistantState.Thinking -> "Bhavna is thinking..."
-                            is AssistantState.Streaming -> "Replying..."
-                            is AssistantState.Speaking -> "Speaking..."
-                            is AssistantState.Error -> "Tap the mic to retry"
+                        val statusLabel = when {
+                            continuousListeningActive && effectiveAssistantState is AssistantState.Idle ->
+                                "Continuous listening active (${uiState.profile.resolvedLanguage.nativeLabel})"
+                            effectiveAssistantState is AssistantState.Idle ->
+                                "Tap the mic to start"
+                            effectiveAssistantState is AssistantState.Listening ->
+                                if (continuousListeningActive) "Listening continuously..." else "Listening..."
+                            effectiveAssistantState is AssistantState.Thinking ->
+                                "Bhavna is thinking..."
+                            effectiveAssistantState is AssistantState.Streaming ->
+                                "Replying..."
+                            effectiveAssistantState is AssistantState.Speaking ->
+                                "Speaking..."
+                            else -> "Tap the mic to retry"
                         }
 
                         BhavnaWaveformPromptRow(
                             theme = activeTheme,
                             statusText = statusLabel,
-                            assistantState = assistantState,
-                            audioLevel = audioLevel,
+                            assistantState = effectiveAssistantState,
+                            audioLevel = effectiveAudioLevel,
                             modifier = Modifier.testTag("mic_status_label")
                         )
 
@@ -555,8 +815,9 @@ fun BhavnaHomeScreen(
                                 )
                             }
 
-                            val micActive = assistantState is AssistantState.Listening ||
-                                assistantState is AssistantState.Speaking
+                            val micActive = effectiveAssistantState is AssistantState.Listening ||
+                                effectiveAssistantState is AssistantState.Speaking ||
+                                continuousListeningActive
                             Box(
                                 modifier = Modifier
                                     .size(68.dp)
@@ -572,19 +833,17 @@ fun BhavnaHomeScreen(
                                     )
                                     .clickable {
                                         if (micActive) {
-                                            viewModel.stopListeningOrSpeaking()
-                                        } else if (hasMicPermission) {
-                                            viewModel.startVoiceCapture()
+                                            viewModel.stopListeningOrSpeaking(context)
                                         } else {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            requestSingleVoiceOrConsent()
                                         }
                                     }
                                     .testTag("mic_button"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                val micIcon = when (assistantState) {
-                                    is AssistantState.Listening -> Icons.Rounded.Mic
-                                    is AssistantState.Speaking -> Icons.Rounded.Stop
+                                val micIcon = when {
+                                    effectiveAssistantState is AssistantState.Speaking -> Icons.Rounded.Stop
+                                    effectiveAssistantState is AssistantState.Listening || continuousListeningActive -> Icons.Rounded.Mic
                                     else -> Icons.Rounded.MicOff
                                 }
                                 Icon(
@@ -596,7 +855,7 @@ fun BhavnaHomeScreen(
                             }
 
                             IconButton(
-                                onClick = { viewModel.toggleTtsMuted() },
+                                onClick = { viewModel.toggleTtsMuted(context) },
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
@@ -621,8 +880,24 @@ fun BhavnaHomeScreen(
                 BhavnaOverflowMenu(
                     profile = uiState.profile,
                     activeTheme = activeTheme,
+                    continuousListeningActive = continuousListeningActive,
+                    floatingPanelVisible = floatingPanelVisible,
                     onSelectOrbColor = { themeOption ->
                         viewModel.selectOrbColor(themeOption)
+                    },
+                    onSelectLanguage = { languageOption ->
+                        viewModel.selectLanguage(languageOption, context)
+                    },
+                    onToggleContinuousService = { enabled ->
+                        handleContinuousServiceToggle(enabled)
+                    },
+                    onToggleFloatingPanel = { enabled ->
+                        handleFloatingPanelToggle(enabled)
+                    },
+                    onOpenPermissions = {
+                        permissionSnapshot = readPermissionSnapshot(context)
+                        pendingAction = PendingPermissionAction.NONE
+                        consentTarget = PermissionRequestTarget.ALL_ASSISTANT_PERMISSIONS
                     },
                     onToggleFeature = { fieldName, enabled ->
                         viewModel.toggleFeature(fieldName, enabled)
@@ -643,8 +918,8 @@ fun BhavnaHomeScreen(
                     selfTestResults = selfTestResults,
                     isRunningSelfTest = isRunningSelfTest,
                     onDismiss = { showProfileSheet = false },
-                    onSaveProfile = { first, last, voice, key, mem, avatar ->
-                        viewModel.saveProfile(first, last, voice, key, mem, avatar)
+                    onSaveProfile = { first, last, voice, language, key, mem, avatar ->
+                        viewModel.saveProfile(first, last, voice, language, key, mem, avatar)
                     },
                     onAddMemory = { viewModel.addMemory(it) },
                     onUpdateMemory = { id, content -> viewModel.updateMemory(id, content) },
@@ -658,16 +933,45 @@ fun BhavnaHomeScreen(
                     onRunRoutine = { viewModel.runRoutine(it) },
                     onSignOut = {
                         showProfileSheet = false
+                        viewModel.stopForegroundAssistant(context)
                         signOutUser(credentialManager = credentialManager, scope = scope)
                     },
                     onDeleteAccount = {
                         viewModel.deleteAccount {
                             showProfileSheet = false
+                            viewModel.stopForegroundAssistant(context)
                             signOutUser(credentialManager = credentialManager, scope = scope)
                         }
                     },
-                    onRunSelfTest = { viewModel.runSelfTest(hasMicPermission) },
+                    onRunSelfTest = { viewModel.runSelfTest(permissionSnapshot.micGranted) },
                     onDismissSelfTest = { viewModel.dismissSelfTest() }
+                )
+            }
+
+            consentTarget?.let { target ->
+                PermissionConsentDialog(
+                    target = target,
+                    snapshot = permissionSnapshot,
+                    activeTheme = activeTheme,
+                    onRequestMicrophone = {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onRequestNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onRequestOverlaySettings = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        overlayPermissionLauncher.launch(intent)
+                    },
+                    onDismiss = {
+                        consentTarget = null
+                        pendingAction = PendingPermissionAction.NONE
+                    }
                 )
             }
         }
