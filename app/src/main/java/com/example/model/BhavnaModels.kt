@@ -16,17 +16,17 @@ enum class VoiceOption(
 ) {
     PUCK(
         id = "PUCK",
-        label = "Male (Puck)",
+        label = "Male (Boy)",
         shortTitle = "Voice: Male",
-        ttsPitch = 0.90f,
+        ttsPitch = 0.92f,
         ttsRate = 1.00f
     ),
     KORE(
         id = "KORE",
-        label = "Female (Kore)",
+        label = "Female (Girl)",
         shortTitle = "Voice: Female",
         ttsPitch = 1.08f,
-        ttsRate = 1.02f
+        ttsRate = 1.00f
     );
 
     companion object {

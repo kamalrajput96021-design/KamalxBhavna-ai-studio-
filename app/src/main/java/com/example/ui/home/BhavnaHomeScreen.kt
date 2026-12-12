@@ -1048,6 +1048,9 @@ fun BhavnaHomeScreen(
                     onSelectLanguage = { languageOption ->
                         viewModel.selectLanguage(languageOption, context)
                     },
+                    onSelectVoice = { voiceOption ->
+                        viewModel.selectVoice(voiceOption, context)
+                    },
                     onToggleContinuousService = { enabled ->
                         handleContinuousServiceToggle(enabled)
                     },
@@ -1091,6 +1094,9 @@ fun BhavnaHomeScreen(
                     onDismiss = { showProfileSheet = false },
                     onSaveProfile = { first, last, voice, language, key, mem, avatar ->
                         viewModel.saveProfile(first, last, voice, language, key, mem, avatar)
+                    },
+                    onSelectVoiceImmediate = { voiceOption ->
+                        viewModel.selectVoice(voiceOption, context)
                     },
                     onAddMemory = { viewModel.addMemory(it) },
                     onUpdateMemory = { id, content -> viewModel.updateMemory(id, content) },

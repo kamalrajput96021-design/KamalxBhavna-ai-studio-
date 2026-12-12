@@ -963,6 +963,18 @@ class BhavnaViewModel(
         }
     }
 
+    fun selectVoice(voice: VoiceOption, context: Context? = null) {
+        BhavnaServiceBridge.updatePreferences(voice = voice)
+        viewModelScope.launch {
+            repository.updateVoice(voice).onFailure {
+                _bannerMessage.value = it.localizedMessage ?: "Could not save voice."
+            }
+            if (context != null) {
+                BhavnaServiceBridge.notifyConfigChanged(context)
+            }
+        }
+    }
+
     fun setContinuousListeningEnabled(context: Context, enabled: Boolean) {
         viewModelScope.launch {
             if (enabled) {

@@ -519,28 +519,31 @@ class VoiceEngine(context: Context) {
         try {
             val targetLocale = resolveTtsLocale(language, cleanText)
             tts?.language = targetLocale
-            tts?.setPitch(voiceOption.ttsPitch)
-            tts?.setSpeechRate(voiceOption.ttsRate)
-            val availableVoices = tts?.voices
-            if (!availableVoices.isNullOrEmpty()) {
-                val targetLangCode = targetLocale.language
-                val candidate = availableVoices.firstOrNull { v ->
-                    v.locale.language == targetLangCode &&
-                        !v.isNetworkConnectionRequired &&
-                        if (voiceOption == VoiceOption.KORE) {
-                            v.name.contains("female", ignoreCase = true) ||
-                                v.name.contains("sfg", ignoreCase = true) ||
-                                v.name.contains("f00", ignoreCase = true)
-                        } else {
-                            v.name.contains("male", ignoreCase = true) ||
-                                v.name.contains("iom", ignoreCase = true) ||
-                                v.name.contains("m00", ignoreCase = true)
-                        }
+
+            val availableVoices = tts?.voices?.toList().orEmpty()
+            val wantMale = voiceOption == VoiceOption.PUCK
+            val matchedVoice = selectBestVoice(
+                voices = availableVoices,
+                targetLocale = targetLocale,
+                wantMale = wantMale
+            )
+
+            if (matchedVoice != null) {
+                tts?.voice = matchedVoice
+                tts?.setPitch(voiceOption.ttsPitch)
+            } else {
+                // Keep default locale voice; if its gender opposes the requested voice, apply clear pitch separation
+                val currentGender = tts?.voice?.let { classifyVoiceGender(it.name, it.features) }
+                    ?: TtsVoiceGender.UNKNOWN
+                val fallbackPitch = when {
+                    wantMale && currentGender != TtsVoiceGender.MALE -> 0.72f
+                    !wantMale && currentGender == TtsVoiceGender.MALE -> 1.20f
+                    else -> voiceOption.ttsPitch
                 }
-                if (candidate != null) {
-                    tts?.voice = candidate
-                }
+                tts?.setPitch(fallbackPitch)
             }
+            tts?.setSpeechRate(voiceOption.ttsRate)
+
             val utteranceId = UUID.randomUUID().toString()
             _isSpeaking.value = true
             tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
@@ -548,6 +551,40 @@ class VoiceEngine(context: Context) {
             Log.e(TAG, "TTS speak failed", e)
             _isSpeaking.value = false
         }
+    }
+
+    private fun selectBestVoice(
+        voices: List<android.speech.tts.Voice>,
+        targetLocale: Locale,
+        wantMale: Boolean
+    ): android.speech.tts.Voice? {
+        if (voices.isEmpty()) return null
+        val desiredGender = if (wantMale) TtsVoiceGender.MALE else TtsVoiceGender.FEMALE
+        val targetLang = targetLocale.language.lowercase()
+        val targetCountry = targetLocale.country.lowercase()
+
+        val sameLangVoices = voices.filter { v ->
+            v.locale.language.lowercase() == targetLang
+        }
+        val pool = if (sameLangVoices.isNotEmpty() || targetLang != "en") {
+            sameLangVoices
+        } else {
+            voices.filter { it.locale.language.lowercase() == "en" }
+        }
+
+        val genderMatches = pool.filter { v ->
+            classifyVoiceGender(v.name, v.features) == desiredGender
+        }
+        if (genderMatches.isEmpty()) return null
+
+        // Prefer offline + exact country match, then offline same-language, then online gender match
+        return genderMatches.sortedWith(
+            compareBy<android.speech.tts.Voice>(
+                { it.isNetworkConnectionRequired },
+                { it.locale.country.lowercase() != targetCountry },
+                { it.name }
+            )
+        ).firstOrNull()
     }
 
     fun stopSpeaking() {
@@ -587,7 +624,39 @@ class VoiceEngine(context: Context) {
             .trim()
     }
 
+    enum class TtsVoiceGender {
+        MALE,
+        FEMALE,
+        UNKNOWN
+    }
+
     companion object {
+        private val EXPLICIT_FEMALE_REGEX = Regex("(?i)(^|[^a-z])(female|woman|girl|sfg|iog|tpc|tpf|fis|f00)([^a-z]|$)")
+        private val EXPLICIT_MALE_REGEX = Regex("(?i)(^|[^a-z])(male|man|boy|iom|tpd|rjs|gbd|m00)([^a-z]|$)")
+        private val GOOGLE_FEMALE_CODE_REGEX = Regex("(?i)-x-[a-z]{2}[abc]-(?:local|network)")
+        private val GOOGLE_MALE_CODE_REGEX = Regex("(?i)-x-[a-z]{2}[de]-(?:local|network)")
+
+        fun classifyVoiceGender(voiceName: String, features: Set<String>? = null): TtsVoiceGender {
+            val joinedFeatures = features?.joinToString(" ").orEmpty().lowercase()
+            if (EXPLICIT_FEMALE_REGEX.containsMatchIn(voiceName) ||
+                EXPLICIT_FEMALE_REGEX.containsMatchIn(joinedFeatures)
+            ) {
+                return TtsVoiceGender.FEMALE
+            }
+            if (EXPLICIT_MALE_REGEX.containsMatchIn(voiceName) ||
+                EXPLICIT_MALE_REGEX.containsMatchIn(joinedFeatures)
+            ) {
+                return TtsVoiceGender.MALE
+            }
+            if (GOOGLE_MALE_CODE_REGEX.containsMatchIn(voiceName)) {
+                return TtsVoiceGender.MALE
+            }
+            if (GOOGLE_FEMALE_CODE_REGEX.containsMatchIn(voiceName)) {
+                return TtsVoiceGender.FEMALE
+            }
+            return TtsVoiceGender.UNKNOWN
+        }
+
         private fun computeRms(samples: ShortArray, count: Int): Double {
             if (count <= 0) return 0.0
             var sum = 0.0

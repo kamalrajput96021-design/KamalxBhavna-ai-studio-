@@ -121,6 +121,7 @@ fun ProfileMemorySheet(
         memoryText: String,
         avatarUri: String?
     ) -> Unit,
+    onSelectVoiceImmediate: (VoiceOption) -> Unit = {},
     onAddMemory: (String) -> Unit,
     onUpdateMemory: (String, String) -> Unit,
     onDeleteMemory: (String) -> Unit,
@@ -411,7 +412,10 @@ fun ProfileMemorySheet(
                                                 if (selected) Color(0xFF2D3933)
                                                 else Color.Transparent
                                             )
-                                            .clickable { selectedVoice = option }
+                                            .clickable {
+                                                selectedVoice = option
+                                                onSelectVoiceImmediate(option)
+                                            }
                                             .padding(vertical = 11.dp)
                                             .testTag("voice_${option.id.lowercase()}_button"),
                                         contentAlignment = Alignment.Center

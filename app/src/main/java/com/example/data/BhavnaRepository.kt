@@ -346,6 +346,27 @@ class BhavnaRepository(
         }
     }
 
+    suspend fun updateVoice(voice: VoiceOption): Result<Unit> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            val userDoc = db.collection("users").document(uid)
+            path = userDoc.path
+            userDoc.update(
+                mapOf(
+                    "voiceId" to voice.id,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateFeatureToggle(fieldName: String, enabled: Boolean): Result<Unit> {
         val allowedFields = setOf(
             "screenReadingEnabled",

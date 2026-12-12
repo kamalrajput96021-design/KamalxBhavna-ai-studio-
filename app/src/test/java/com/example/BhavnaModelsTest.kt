@@ -24,11 +24,45 @@ class BhavnaModelsTest {
     }
 
     @Test
-    fun `voice option resolves Puck and Kore safely`() {
+    fun `voice option resolves Puck and Kore safely with 1_0x speech speed`() {
         assertEquals(VoiceOption.PUCK, VoiceOption.fromId(null))
         assertEquals(VoiceOption.PUCK, VoiceOption.fromId("INVALID"))
         assertEquals(VoiceOption.PUCK, VoiceOption.fromId("PUCK"))
         assertEquals(VoiceOption.KORE, VoiceOption.fromId("KORE"))
+        assertEquals(1.00f, VoiceOption.PUCK.ttsRate, 0.001f)
+        assertEquals(1.00f, VoiceOption.KORE.ttsRate, 0.001f)
+    }
+
+    @Test
+    fun `tts gender classifier distinguishes male and female voices without substring collision`() {
+        assertEquals(
+            com.example.voice.VoiceEngine.TtsVoiceGender.FEMALE,
+            com.example.voice.VoiceEngine.classifyVoiceGender("hi-in-female")
+        )
+        assertEquals(
+            com.example.voice.VoiceEngine.TtsVoiceGender.FEMALE,
+            com.example.voice.VoiceEngine.classifyVoiceGender("hi-in-x-hia-local")
+        )
+        assertEquals(
+            com.example.voice.VoiceEngine.TtsVoiceGender.FEMALE,
+            com.example.voice.VoiceEngine.classifyVoiceGender("en-in-x-ena-local")
+        )
+        assertEquals(
+            com.example.voice.VoiceEngine.TtsVoiceGender.MALE,
+            com.example.voice.VoiceEngine.classifyVoiceGender("hi-in-x-hid-local")
+        )
+        assertEquals(
+            com.example.voice.VoiceEngine.TtsVoiceGender.MALE,
+            com.example.voice.VoiceEngine.classifyVoiceGender("en-in-x-end-local")
+        )
+        assertEquals(
+            com.example.voice.VoiceEngine.TtsVoiceGender.MALE,
+            com.example.voice.VoiceEngine.classifyVoiceGender("en-us-x-iom-local")
+        )
+        assertEquals(
+            com.example.voice.VoiceEngine.TtsVoiceGender.MALE,
+            com.example.voice.VoiceEngine.classifyVoiceGender("hi-in-male")
+        )
     }
 
     @Test

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.rounded.Check
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.BhavnaLanguage
 import com.example.model.UserProfile
+import com.example.model.VoiceOption
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.OrbColorTheme
 import com.example.ui.theme.TextMuted
@@ -65,7 +67,8 @@ import com.example.ui.theme.TextSecondary
 private enum class OverflowSubmenu {
     MAIN,
     COLOUR,
-    LANGUAGE
+    LANGUAGE,
+    VOICE
 }
 
 @Composable
@@ -79,6 +82,7 @@ fun BhavnaOverflowMenu(
     batteryUnrestricted: Boolean,
     onSelectOrbColor: (OrbColorTheme) -> Unit,
     onSelectLanguage: (BhavnaLanguage) -> Unit,
+    onSelectVoice: (VoiceOption) -> Unit,
     onToggleContinuousService: (Boolean) -> Unit,
     onToggleFloatingPanel: (Boolean) -> Unit,
     onOpenPermissions: () -> Unit,
@@ -91,6 +95,7 @@ fun BhavnaOverflowMenu(
 ) {
     var activeSubmenu by remember { mutableStateOf(OverflowSubmenu.MAIN) }
     val selectedLanguage = profile.resolvedLanguage
+    val selectedVoice = profile.resolvedVoice
 
     BackHandler {
         if (activeSubmenu != OverflowSubmenu.MAIN) {
@@ -205,6 +210,41 @@ fun BhavnaOverflowMenu(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     contentDescription = "Open language list",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { activeSubmenu = OverflowSubmenu.VOICE }
+                                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                                    .testTag("menu_voice_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = "Voice",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Voice",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = selectedVoice.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = activeTheme.primaryGlow
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = "Open voice selector",
                                     tint = TextSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -537,6 +577,74 @@ fun BhavnaOverflowMenu(
                                             color = if (isSelected) activeTheme.primaryGlow else TextSecondary
                                         )
                                     }
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = activeTheme.primaryGlow,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
+
+                    OverflowSubmenu.VOICE -> {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { activeSubmenu = OverflowSubmenu.MAIN }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("voice_back_button"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                    contentDescription = "Back to menu",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Assistant Voice (1.0x)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                            }
+
+                            HorizontalDivider(color = GlassBorder, thickness = 0.8.dp)
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            VoiceOption.entries.forEach { voiceOption ->
+                                val isSelected = voiceOption == selectedVoice
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (isSelected) Color.White.copy(alpha = 0.14f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            onSelectVoice(voiceOption)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 13.dp)
+                                        .testTag("menu_voice_option_${voiceOption.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = voiceOption.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     if (isSelected) {
                                         Icon(
                                             imageVector = Icons.Rounded.Check,
