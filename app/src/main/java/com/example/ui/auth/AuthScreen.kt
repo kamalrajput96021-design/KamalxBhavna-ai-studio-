@@ -147,7 +147,7 @@ fun AuthScreen(
                     .border(1.dp, GlassBorder, CircleShape)
             ) {
                 Text(
-                    text = "Bhavna",
+                    text = "Kamal X Bhavna",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
@@ -166,14 +166,14 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Meet Bhavna",
+                    text = "Kamal X Bhavna",
                     style = MaterialTheme.typography.displaySmall,
                     color = TextPrimary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Your personal AI voice assistant with glowing themes, persistent memory, reminders, and smart routines.",
+                    text = "Your personal AI voice & multimodal chat assistant with continuous listening, persistent memory, and screen control.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     textAlign = TextAlign.Center,

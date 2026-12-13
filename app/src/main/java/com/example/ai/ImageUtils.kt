@@ -74,6 +74,20 @@ object ImageUtils {
         }
     }
 
+    fun cleanupTempCameraFile(context: Context, uriString: String?) {
+        if (uriString.isNullOrBlank()) return
+        try {
+            val uri = Uri.parse(uriString)
+            val fileName = uri.lastPathSegment ?: return
+            val cameraDir = File(context.cacheDir, "camera_photos")
+            val candidate = File(cameraDir, fileName)
+            if (candidate.exists() && candidate.canonicalPath.startsWith(cameraDir.canonicalPath)) {
+                candidate.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun decodeBitmapSafelyInternal(
         context: Context,
         uri: Uri,

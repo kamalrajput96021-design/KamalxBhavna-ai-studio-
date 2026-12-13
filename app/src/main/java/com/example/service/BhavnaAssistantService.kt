@@ -573,12 +573,12 @@ class BhavnaAssistantService : Service() {
             continuousEnabled && muted -> "Continuous listening ($langName) • Muted"
             continuousEnabled -> "Live hands-free listening active ($langName)"
             floatingPanelRequested -> "Floating assistant active ($langName)"
-            else -> "Bhavna assistant ready"
+            else -> "Kamal X Bhavna ready"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Bhavna Assistant")
+            .setContentTitle("Kamal X Bhavna")
             .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
@@ -594,10 +594,10 @@ class BhavnaAssistantService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Bhavna Continuous Assistant",
+                "Kamal X Bhavna Continuous Assistant",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Active foreground status, mute, and stop controls for Bhavna."
+                description = "Active foreground status, mute, and stop controls for Kamal X Bhavna."
                 setShowBadge(false)
             }
             val manager = getSystemService(NotificationManager::class.java)

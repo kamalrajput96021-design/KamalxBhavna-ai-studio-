@@ -176,7 +176,9 @@ fun BhavnaHomeScreen(
     val chatSessions by viewModel.chatSessions.collectAsStateWithLifecycle()
     val activeChatId by viewModel.activeChatId.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val chatDraftText by viewModel.chatDraftText.collectAsStateWithLifecycle()
     val pendingChatImageUri by viewModel.pendingChatImageUri.collectAsStateWithLifecycle()
+    val autoFocusChatKeyboard by viewModel.autoFocusChatKeyboard.collectAsStateWithLifecycle()
     val isAttachingImage by viewModel.isAttachingImage.collectAsStateWithLifecycle()
     val isGeneratingChatReply by viewModel.isGeneratingChatReply.collectAsStateWithLifecycle()
     val streamingChatReply by viewModel.streamingChatReply.collectAsStateWithLifecycle()
@@ -199,7 +201,6 @@ fun BhavnaHomeScreen(
     val activeTheme = uiState.profile.resolvedOrbTheme
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
-    var autoFocusChatKeyboard by remember { mutableStateOf(false) }
 
     var permissionSnapshot by remember { mutableStateOf(readPermissionSnapshot(context)) }
     var consentTarget by remember { mutableStateOf<PermissionRequestTarget?>(null) }
@@ -310,8 +311,7 @@ fun BhavnaHomeScreen(
             if (pendingAction == PendingPermissionAction.START_ORB_VOICE) {
                 consentTarget = null
                 pendingAction = PendingPermissionAction.NONE
-                autoFocusChatKeyboard = true
-                viewModel.openChat()
+                viewModel.openChat(autoFocusKeyboard = true)
             } else {
                 pendingAction = PendingPermissionAction.NONE
             }
@@ -457,6 +457,7 @@ fun BhavnaHomeScreen(
                     sessions = chatSessions,
                     activeChatId = activeChatId,
                     messages = chatMessages,
+                    draftText = chatDraftText,
                     pendingImageUri = pendingChatImageUri,
                     isAttachingImage = isAttachingImage,
                     isGeneratingReply = isGeneratingChatReply,
@@ -465,14 +466,15 @@ fun BhavnaHomeScreen(
                     isSpeaking = isSpeaking,
                     partialTranscript = partialTranscript,
                     autoFocusKeyboard = autoFocusChatKeyboard,
-                    onCloseChat = {
-                        autoFocusChatKeyboard = false
-                        viewModel.closeChat()
-                    },
+                    onAutoFocusConsumed = { viewModel.consumeAutoFocusKeyboard() },
+                    onDraftTextChange = { viewModel.updateChatDraft(it) },
+                    onCloseChat = { viewModel.closeChat() },
                     onNewChat = { viewModel.startNewChat() },
                     onSelectChat = { viewModel.selectChatSession(it) },
                     onDeleteChat = { viewModel.deleteChatSession(context, it) },
-                    onAttachImageUri = { viewModel.attachChatImage(context, it) },
+                    onGalleryPicked = { viewModel.handleGalleryImagePicked(context, it) },
+                    onPrepareCameraUri = { viewModel.prepareCameraCapture(context) },
+                    onCameraCaptureResult = { viewModel.handleCameraCaptureResult(context, it) },
                     onClearPendingImage = { viewModel.clearPendingChatImage(context) },
                     onSendMessage = { viewModel.sendChatMessage(context, it) },
                     onRegenerateLast = { viewModel.regenerateLastChatReply(context) },
@@ -555,7 +557,7 @@ fun BhavnaHomeScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = "Bhavna",
+                                            text = "Kamal X Bhavna",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Medium,
                                             color = TextPrimary
@@ -654,8 +656,7 @@ fun BhavnaHomeScreen(
                                         .border(1.dp, GlassBorder, CircleShape)
                                         .clip(CircleShape)
                                         .clickable {
-                                            autoFocusChatKeyboard = false
-                                            viewModel.openChat()
+                                            viewModel.openChat(autoFocusKeyboard = false)
                                         }
                                         .testTag("open_chat_chip")
                                 ) {
@@ -956,8 +957,7 @@ fun BhavnaHomeScreen(
                             ) {
                                 IconButton(
                                     onClick = {
-                                        autoFocusChatKeyboard = true
-                                        viewModel.openChat()
+                                        viewModel.openChat(autoFocusKeyboard = true)
                                     },
                                     modifier = Modifier
                                         .size(48.dp)

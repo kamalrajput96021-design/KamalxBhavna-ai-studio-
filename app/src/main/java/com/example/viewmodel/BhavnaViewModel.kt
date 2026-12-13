@@ -1,7 +1,9 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AssistantTurnResult
@@ -69,6 +71,7 @@ data class BhavnaUiState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BhavnaViewModel(
+    private val savedStateHandle: SavedStateHandle,
     private val repository: BhavnaRepository,
     private val localPrefs: LocalPreferencesStore,
     private val aiService: BhavnaAiService,
@@ -83,6 +86,9 @@ class BhavnaViewModel(
     private val conversationHistory = mutableListOf<Content>()
     private var orbTurnJob: Job? = null
     private var chatGenerationJob: Job? = null
+    private var draftPersistJob: Job? = null
+    private var lastOrbPromptText = ""
+    private var lastOrbPromptTimeMs = 0L
 
     private val _assistantState = MutableStateFlow<AssistantState>(AssistantState.Idle)
     val assistantState: StateFlow<AssistantState> = _assistantState.asStateFlow()
@@ -105,15 +111,23 @@ class BhavnaViewModel(
     private val _isRunningSelfTest = MutableStateFlow(false)
     val isRunningSelfTest: StateFlow<Boolean> = _isRunningSelfTest.asStateFlow()
 
-    // ChatGPT / Gemini Chat State
-    private val _isChatOpen = MutableStateFlow(false)
+    // ChatGPT / Gemini Chat State (persisted via SavedStateHandle + DataStore so Camera/Gallery never resets chat)
+    private val _isChatOpen = MutableStateFlow(savedStateHandle.get<Boolean>(KEY_IS_CHAT_OPEN) ?: false)
     val isChatOpen: StateFlow<Boolean> = _isChatOpen.asStateFlow()
 
-    private val _activeChatId = MutableStateFlow("")
+    private val _activeChatId = MutableStateFlow(savedStateHandle.get<String>(KEY_ACTIVE_CHAT_ID).orEmpty())
     val activeChatId: StateFlow<String> = _activeChatId.asStateFlow()
 
-    private val _pendingChatImageUri = MutableStateFlow<String?>(null)
+    private val _chatDraftText = MutableStateFlow(savedStateHandle.get<String>(KEY_CHAT_DRAFT_TEXT).orEmpty())
+    val chatDraftText: StateFlow<String> = _chatDraftText.asStateFlow()
+
+    private val _pendingChatImageUri = MutableStateFlow(savedStateHandle.get<String>(KEY_PENDING_IMAGE_URI))
     val pendingChatImageUri: StateFlow<String?> = _pendingChatImageUri.asStateFlow()
+
+    private val _autoFocusChatKeyboard = MutableStateFlow(
+        savedStateHandle.get<Boolean>(KEY_AUTO_FOCUS_KEYBOARD) ?: false
+    )
+    val autoFocusChatKeyboard: StateFlow<Boolean> = _autoFocusChatKeyboard.asStateFlow()
 
     private val _isAttachingImage = MutableStateFlow(false)
     val isAttachingImage: StateFlow<Boolean> = _isAttachingImage.asStateFlow()
@@ -218,9 +232,33 @@ class BhavnaViewModel(
             }
         }
         viewModelScope.launch {
-            val savedChatId = localPrefs.getActiveChatIdNow()
-            if (savedChatId.isNotBlank()) {
-                _activeChatId.value = savedChatId
+            if (!savedStateHandle.contains(KEY_IS_CHAT_OPEN)) {
+                val restoredOpen = localPrefs.getIsChatOpenNow()
+                if (restoredOpen) {
+                    _isChatOpen.value = true
+                    savedStateHandle[KEY_IS_CHAT_OPEN] = true
+                }
+            }
+            if (_activeChatId.value.isBlank()) {
+                val savedChatId = localPrefs.getActiveChatIdNow()
+                if (savedChatId.isNotBlank()) {
+                    _activeChatId.value = savedChatId
+                    savedStateHandle[KEY_ACTIVE_CHAT_ID] = savedChatId
+                }
+            }
+            if (_chatDraftText.value.isBlank()) {
+                val savedDraft = localPrefs.getChatDraftTextNow()
+                if (savedDraft.isNotBlank()) {
+                    _chatDraftText.value = savedDraft
+                    savedStateHandle[KEY_CHAT_DRAFT_TEXT] = savedDraft
+                }
+            }
+            if (_pendingChatImageUri.value.isNullOrBlank()) {
+                val savedImage = localPrefs.getPendingChatImageUriNow()
+                if (!savedImage.isNullOrBlank()) {
+                    _pendingChatImageUri.value = savedImage
+                    savedStateHandle[KEY_PENDING_IMAGE_URI] = savedImage
+                }
             }
         }
         viewModelScope.launch {
@@ -373,6 +411,12 @@ class BhavnaViewModel(
     fun sendPrompt(rawPrompt: String) {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (prompt == lastOrbPromptText && (now - lastOrbPromptTimeMs) < 700L && orbTurnJob?.isActive == true) {
+            return
+        }
+        lastOrbPromptText = prompt
+        lastOrbPromptTimeMs = now
 
         val snapshot = uiState.value
         orbTurnJob?.cancel()
@@ -496,20 +540,87 @@ class BhavnaViewModel(
 
     // --- Full ChatGPT / Gemini Multimodal Chat Actions ---
 
-    fun openChat() {
+    fun openChat(autoFocusKeyboard: Boolean = false) {
         _continuousOrbActive.value = false
         orbTurnJob?.cancel()
         voiceEngine.setProcessingBusy(false)
         voiceEngine.cancelListening()
         voiceEngine.stopSpeaking()
         _assistantState.value = AssistantState.Idle
+        _autoFocusChatKeyboard.value = autoFocusKeyboard
+        savedStateHandle[KEY_AUTO_FOCUS_KEYBOARD] = autoFocusKeyboard
         _isChatOpen.value = true
+        savedStateHandle[KEY_IS_CHAT_OPEN] = true
+        viewModelScope.launch {
+            localPrefs.setIsChatOpen(true)
+        }
+    }
+
+    fun consumeAutoFocusKeyboard() {
+        _autoFocusChatKeyboard.value = false
+        savedStateHandle[KEY_AUTO_FOCUS_KEYBOARD] = false
     }
 
     fun closeChat() {
         _isChatMicListening.value = false
         voiceEngine.cancelListening()
+        _autoFocusChatKeyboard.value = false
+        savedStateHandle[KEY_AUTO_FOCUS_KEYBOARD] = false
         _isChatOpen.value = false
+        savedStateHandle[KEY_IS_CHAT_OPEN] = false
+        viewModelScope.launch {
+            localPrefs.setIsChatOpen(false)
+        }
+    }
+
+    fun updateChatDraft(text: String) {
+        _chatDraftText.value = text
+        savedStateHandle[KEY_CHAT_DRAFT_TEXT] = text
+        draftPersistJob?.cancel()
+        draftPersistJob = viewModelScope.launch {
+            localPrefs.setChatDraftText(text)
+        }
+    }
+
+    fun prepareCameraCapture(context: Context): Uri {
+        _isChatOpen.value = true
+        savedStateHandle[KEY_IS_CHAT_OPEN] = true
+        val uri = ImageUtils.createCameraPhotoUri(context)
+        val uriString = uri.toString()
+        savedStateHandle[KEY_PENDING_CAMERA_URI] = uriString
+        viewModelScope.launch {
+            localPrefs.setIsChatOpen(true)
+            localPrefs.setPendingCameraUri(uriString)
+        }
+        return uri
+    }
+
+    fun handleCameraCaptureResult(context: Context, success: Boolean) {
+        _isChatOpen.value = true
+        savedStateHandle[KEY_IS_CHAT_OPEN] = true
+        viewModelScope.launch {
+            localPrefs.setIsChatOpen(true)
+            val capturedStr = savedStateHandle.get<String>(KEY_PENDING_CAMERA_URI)
+                ?: localPrefs.getPendingCameraUriNow()
+            savedStateHandle[KEY_PENDING_CAMERA_URI] = null
+            localPrefs.setPendingCameraUri(null)
+            if (success && !capturedStr.isNullOrBlank()) {
+                attachChatImageInternal(context, Uri.parse(capturedStr), cleanupTempCamera = capturedStr)
+            } else if (!capturedStr.isNullOrBlank()) {
+                ImageUtils.cleanupTempCameraFile(context, capturedStr)
+            }
+        }
+    }
+
+    fun handleGalleryImagePicked(context: Context, uri: Uri?) {
+        _isChatOpen.value = true
+        savedStateHandle[KEY_IS_CHAT_OPEN] = true
+        viewModelScope.launch {
+            localPrefs.setIsChatOpen(true)
+        }
+        if (uri != null) {
+            attachChatImage(context, uri)
+        }
     }
 
     fun startNewChat() {
@@ -517,9 +628,15 @@ class BhavnaViewModel(
         _isGeneratingChatReply.value = false
         _streamingChatReply.value = ""
         _pendingChatImageUri.value = null
+        _chatDraftText.value = ""
         _activeChatId.value = ""
+        savedStateHandle[KEY_PENDING_IMAGE_URI] = null
+        savedStateHandle[KEY_CHAT_DRAFT_TEXT] = ""
+        savedStateHandle[KEY_ACTIVE_CHAT_ID] = ""
         viewModelScope.launch {
             localPrefs.setActiveChatId("")
+            localPrefs.setChatDraftText("")
+            localPrefs.setPendingChatImageUri(null)
         }
     }
 
@@ -528,9 +645,15 @@ class BhavnaViewModel(
         _isGeneratingChatReply.value = false
         _streamingChatReply.value = ""
         _pendingChatImageUri.value = null
+        _chatDraftText.value = ""
         _activeChatId.value = chatId
+        savedStateHandle[KEY_PENDING_IMAGE_URI] = null
+        savedStateHandle[KEY_CHAT_DRAFT_TEXT] = ""
+        savedStateHandle[KEY_ACTIVE_CHAT_ID] = chatId
         viewModelScope.launch {
             localPrefs.setActiveChatId(chatId)
+            localPrefs.setChatDraftText("")
+            localPrefs.setPendingChatImageUri(null)
         }
     }
 
@@ -541,6 +664,7 @@ class BhavnaViewModel(
                     deletedImageUris.forEach { uri -> ImageUtils.deleteOwnedImage(context, uri) }
                     if (_activeChatId.value == chatId) {
                         _activeChatId.value = ""
+                        savedStateHandle[KEY_ACTIVE_CHAT_ID] = ""
                         localPrefs.setActiveChatId("")
                     }
                     _bannerMessage.value = "Chat deleted"
@@ -551,23 +675,40 @@ class BhavnaViewModel(
         }
     }
 
-    fun attachChatImage(context: Context, uri: android.net.Uri) {
+    fun attachChatImage(context: Context, uri: Uri) {
         viewModelScope.launch {
-            _isAttachingImage.value = true
-            val persisted = ImageUtils.persistImageToAppStorage(context, uri)
-            _isAttachingImage.value = false
-            if (persisted != null) {
-                _pendingChatImageUri.value?.let { old -> ImageUtils.deleteOwnedImage(context, old) }
-                _pendingChatImageUri.value = persisted
-            } else {
-                _bannerMessage.value = "Could not load selected image."
-            }
+            attachChatImageInternal(context, uri, cleanupTempCamera = null)
+        }
+    }
+
+    private suspend fun attachChatImageInternal(
+        context: Context,
+        uri: Uri,
+        cleanupTempCamera: String?
+    ) {
+        _isAttachingImage.value = true
+        val persisted = ImageUtils.persistImageToAppStorage(context, uri)
+        _isAttachingImage.value = false
+        if (cleanupTempCamera != null) {
+            ImageUtils.cleanupTempCameraFile(context, cleanupTempCamera)
+        }
+        if (persisted != null) {
+            _pendingChatImageUri.value?.let { old -> ImageUtils.deleteOwnedImage(context, old) }
+            _pendingChatImageUri.value = persisted
+            savedStateHandle[KEY_PENDING_IMAGE_URI] = persisted
+            localPrefs.setPendingChatImageUri(persisted)
+        } else {
+            _bannerMessage.value = "Could not load selected image."
         }
     }
 
     fun clearPendingChatImage(context: Context? = null) {
         val current = _pendingChatImageUri.value
         _pendingChatImageUri.value = null
+        savedStateHandle[KEY_PENDING_IMAGE_URI] = null
+        viewModelScope.launch {
+            localPrefs.setPendingChatImageUri(null)
+        }
         if (context != null && current != null) {
             ImageUtils.deleteOwnedImage(context, current)
         }
@@ -602,7 +743,7 @@ class BhavnaViewModel(
             var ensuredChatId = _activeChatId.value
             try {
                 val existingHistory = if (ensuredChatId.isNotBlank()) {
-                    chatMessages.value.takeLast(16).map { msg ->
+                    chatMessages.value.takeLast(14).map { msg ->
                         content(if (msg.role == "model") "model" else "user") {
                             text(msg.text.ifBlank { "[Image attachment]" })
                         }
@@ -629,10 +770,11 @@ class BhavnaViewModel(
 
                 val transcript = result.userTranscript.ifBlank { "[Voice message]" }
                 if (ensuredChatId.isBlank()) {
-                    val created = repository.createChatSession(transcript.take(48), transcript)
-                    ensuredChatId = created.getOrThrow()
+                    ensuredChatId = repository.allocateChatSessionId()
                     _activeChatId.value = ensuredChatId
+                    savedStateHandle[KEY_ACTIVE_CHAT_ID] = ensuredChatId
                     localPrefs.setActiveChatId(ensuredChatId)
+                    repository.createChatSession(transcript.take(48), transcript, chatId = ensuredChatId).getOrThrow()
                 }
 
                 repository.addChatMessage(
@@ -702,7 +844,7 @@ class BhavnaViewModel(
 
     fun sendChatMessage(
         context: Context,
-        rawText: String,
+        rawText: String = _chatDraftText.value,
         speakReply: Boolean = false
     ) {
         val cleanText = rawText.trim()
@@ -711,34 +853,50 @@ class BhavnaViewModel(
         if (_isGeneratingChatReply.value) return
 
         val effectivePrompt = cleanText.ifBlank { "Please analyze and explain this image." }
+        _chatDraftText.value = ""
         _pendingChatImageUri.value = null
+        savedStateHandle[KEY_CHAT_DRAFT_TEXT] = ""
+        savedStateHandle[KEY_PENDING_IMAGE_URI] = null
+
         chatGenerationJob?.cancel()
         chatGenerationJob = viewModelScope.launch {
+            localPrefs.setChatDraftText("")
+            localPrefs.setPendingChatImageUri(null)
+
             _isGeneratingChatReply.value = true
             _streamingChatReply.value = ""
             var ensuredChatId = _activeChatId.value
+            val createdNewChat = ensuredChatId.isBlank()
+            if (createdNewChat) {
+                ensuredChatId = repository.allocateChatSessionId()
+                _activeChatId.value = ensuredChatId
+                savedStateHandle[KEY_ACTIVE_CHAT_ID] = ensuredChatId
+                localPrefs.setActiveChatId(ensuredChatId)
+            }
+
             try {
-                if (ensuredChatId.isBlank()) {
-                    val title = cleanText.take(48).ifBlank { "Image analysis" }
-                    val created = repository.createChatSession(title, effectivePrompt)
-                    ensuredChatId = created.getOrThrow()
-                    _activeChatId.value = ensuredChatId
-                    localPrefs.setActiveChatId(ensuredChatId)
-                }
-
-                val existingHistory = chatMessages.value.takeLast(16).map { msg ->
-                    content(if (msg.role == "model") "model" else "user") {
-                        text(msg.text.ifBlank { "[Image attachment]" })
+                val existingHistory = if (!createdNewChat) {
+                    chatMessages.value.takeLast(14).map { msg ->
+                        content(if (msg.role == "model") "model" else "user") {
+                            text(msg.text.ifBlank { "[Image attachment]" })
+                        }
                     }
-                }
+                } else emptyList()
 
-                repository.addChatMessage(
-                    chatId = ensuredChatId,
-                    role = "user",
-                    text = effectivePrompt,
-                    imageUri = imageUri,
-                    hasImage = imageUri != null
-                ).getOrThrow()
+                // Write session + user message concurrently so Gemini streaming begins at 0ms
+                val persistUserJob = launch {
+                    if (createdNewChat) {
+                        val title = cleanText.take(48).ifBlank { "Image analysis" }
+                        repository.createChatSession(title, effectivePrompt, chatId = ensuredChatId)
+                    }
+                    repository.addChatMessage(
+                        chatId = ensuredChatId,
+                        role = "user",
+                        text = effectivePrompt,
+                        imageUri = imageUri,
+                        hasImage = imageUri != null
+                    )
+                }
 
                 val snapshot = uiState.value
                 val bitmap = ImageUtils.decodeBitmapSafely(context, imageUri, maxDimension = 1280)
@@ -759,6 +917,7 @@ class BhavnaViewModel(
                 } finally {
                     bitmap?.recycle()
                 }
+                persistUserJob.join()
 
                 var actionNote = ""
                 var finalReply = result.reply
@@ -1235,5 +1394,14 @@ class BhavnaViewModel(
     override fun onCleared() {
         super.onCleared()
         voiceEngine.release()
+    }
+
+    companion object {
+        const val KEY_IS_CHAT_OPEN = "chat_open"
+        const val KEY_ACTIVE_CHAT_ID = "active_chat_id"
+        const val KEY_CHAT_DRAFT_TEXT = "chat_draft_text"
+        const val KEY_PENDING_IMAGE_URI = "pending_chat_image_uri"
+        const val KEY_PENDING_CAMERA_URI = "pending_camera_capture_uri"
+        const val KEY_AUTO_FOCUS_KEYBOARD = "chat_auto_focus_keyboard"
     }
 }

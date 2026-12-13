@@ -29,8 +29,9 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "BhavnaAiService"
-private const val PRIMARY_TIMEOUT_MS = 30_000L
-private const val FALLBACK_TIMEOUT_MS = 40_000L
+private const val VOICE_PRIMARY_TIMEOUT_MS = 18_000L
+private const val CHAT_PRIMARY_TIMEOUT_MS = 24_000L
+private const val FALLBACK_TIMEOUT_MS = 32_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -169,7 +170,7 @@ class BhavnaAiService {
 
         text(
             """
-            You are Bhavna, a warm, intelligent personal AI assistant.
+            You are Bhavna (Kamal X Bhavna), a warm, intelligent personal AI assistant.
 
             DEVELOPER IDENTITY RULE (MANDATORY & NON-NEGOTIABLE):
             - If anyone asks who developed you, who created you, who built you, or who your developer is:
@@ -283,13 +284,14 @@ class BhavnaAiService {
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
+        primaryTimeoutMs: Long = CHAT_PRIMARY_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(primaryTimeoutMs) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary model timed out after ${primaryTimeoutMs}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -329,7 +331,10 @@ class BhavnaAiService {
             routines = routines,
             chatMode = chatMode
         )
-        val primary = createStructuredModel("gemini-4-hydrogen", ThinkingLevel.LOW, sysInstruction)
+        val thinkingLevel = if (imageBitmap != null) ThinkingLevel.LOW else ThinkingLevel.MINIMAL
+        val primaryTimeout = if (chatMode) CHAT_PRIMARY_TIMEOUT_MS else VOICE_PRIMARY_TIMEOUT_MS
+        val boundedHistory = if (chatMode) history else history.takeLast(12)
+        val primary = createStructuredModel("gemini-4-hydrogen", thinkingLevel, sysInstruction)
         val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sysInstruction)
 
         val effectiveText = userMessage.trim().ifBlank {
@@ -342,8 +347,8 @@ class BhavnaAiService {
             text(effectiveText)
         }
 
-        val jsonText = runWithFallback(primary, fallback) { model ->
-            val chat = model.startChat(history = history)
+        val jsonText = runWithFallback(primary, fallback, primaryTimeoutMs = primaryTimeout) { model ->
+            val chat = model.startChat(history = boundedHistory)
             val buffer = StringBuilder()
             chat.sendMessageStream(userContent).collect { chunk ->
                 val delta = chunk.text
@@ -382,8 +387,10 @@ class BhavnaAiService {
             routines = routines,
             chatMode = chatMode
         )
-        val primary = createStructuredModel("gemini-4-hydrogen", ThinkingLevel.LOW, sysInstruction)
+        val primary = createStructuredModel("gemini-4-hydrogen", ThinkingLevel.MINIMAL, sysInstruction)
         val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sysInstruction)
+        val primaryTimeout = if (chatMode) CHAT_PRIMARY_TIMEOUT_MS else VOICE_PRIMARY_TIMEOUT_MS
+        val boundedHistory = if (chatMode) history else history.takeLast(12)
 
         val userContent = content("user") {
             inlineData(audioWavBytes, "audio/wav")
@@ -395,8 +402,8 @@ class BhavnaAiService {
             )
         }
 
-        val jsonText = runWithFallback(primary, fallback) { model ->
-            val chat = model.startChat(history = history)
+        val jsonText = runWithFallback(primary, fallback, primaryTimeoutMs = primaryTimeout) { model ->
+            val chat = model.startChat(history = boundedHistory)
             val buffer = StringBuilder()
             chat.sendMessageStream(userContent).collect { chunk ->
                 val delta = chunk.text

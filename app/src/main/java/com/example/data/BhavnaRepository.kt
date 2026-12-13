@@ -399,13 +399,21 @@ class BhavnaRepository(
         }
     }
 
-    suspend fun createChatSession(title: String, preview: String = ""): Result<String> {
+    fun allocateChatSessionId(): String =
+        db.collection("users").document(requireUserId()).collection("chats").document().id
+
+    suspend fun createChatSession(
+        title: String,
+        preview: String = "",
+        chatId: String? = null
+    ): Result<String> {
         var path = "users"
         return try {
             val uid = requireUserId()
             val cleanTitle = title.trim().ifBlank { "New Chat" }.take(120)
             val cleanPreview = preview.trim().take(240)
-            val docRef = db.collection("users").document(uid).collection("chats").document()
+            val chatsRef = db.collection("users").document(uid).collection("chats")
+            val docRef = if (!chatId.isNullOrBlank()) chatsRef.document(chatId) else chatsRef.document()
             path = docRef.path
             docRef.set(
                 mapOf(
@@ -481,11 +489,9 @@ class BhavnaRepository(
                 put("text", cleanText)
                 put("hasImage", hasImage)
                 if (!imageUri.isNullOrBlank()) {
-                    put("imageUri", imageUri.take(1000))
+                    put("imageUri", imageUri.take(600))
                 }
-                if (safeAction.isNotEmpty()) {
-                    put("deviceActionNote", safeAction)
-                }
+                put("deviceActionNote", safeAction)
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             }
@@ -515,13 +521,9 @@ class BhavnaRepository(
             path = docRef.path
             val updates = mutableMapOf<String, Any>(
                 "text" to text.trim().take(15000),
+                "deviceActionNote" to deviceActionNote.trim().take(300),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (deviceActionNote.isNotBlank()) {
-                updates["deviceActionNote"] = deviceActionNote.trim().take(300)
-            } else {
-                updates["deviceActionNote"] = FieldValue.delete()
-            }
             docRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {

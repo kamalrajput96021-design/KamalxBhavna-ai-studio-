@@ -24,6 +24,10 @@ class LocalPreferencesStore(private val context: Context) {
         val FLOATING_X = intPreferencesKey("floating_panel_x")
         val FLOATING_Y = intPreferencesKey("floating_panel_y")
         val ACTIVE_CHAT_ID = stringPreferencesKey("active_chat_id")
+        val IS_CHAT_OPEN = booleanPreferencesKey("is_chat_open")
+        val CHAT_DRAFT_TEXT = stringPreferencesKey("chat_draft_text")
+        val PENDING_CHAT_IMAGE_URI = stringPreferencesKey("pending_chat_image_uri")
+        val PENDING_CAMERA_URI = stringPreferencesKey("pending_camera_uri")
     }
 
     val optionalApiKey: Flow<String> = context.bhavnaPrefs.data.map { prefs ->
@@ -66,6 +70,16 @@ class LocalPreferencesStore(private val context: Context) {
     }
 
     suspend fun getActiveChatIdNow(): String = activeChatId.first()
+
+    suspend fun getIsChatOpenNow(): Boolean = context.bhavnaPrefs.data.first()[Keys.IS_CHAT_OPEN] ?: false
+
+    suspend fun getChatDraftTextNow(): String = context.bhavnaPrefs.data.first()[Keys.CHAT_DRAFT_TEXT].orEmpty()
+
+    suspend fun getPendingChatImageUriNow(): String? =
+        context.bhavnaPrefs.data.first()[Keys.PENDING_CHAT_IMAGE_URI]?.takeIf { it.isNotBlank() }
+
+    suspend fun getPendingCameraUriNow(): String? =
+        context.bhavnaPrefs.data.first()[Keys.PENDING_CAMERA_URI]?.takeIf { it.isNotBlank() }
 
     suspend fun setOptionalApiKey(key: String) {
         context.bhavnaPrefs.edit { prefs ->
@@ -115,6 +129,42 @@ class LocalPreferencesStore(private val context: Context) {
                 prefs.remove(Keys.ACTIVE_CHAT_ID)
             } else {
                 prefs[Keys.ACTIVE_CHAT_ID] = chatId
+            }
+        }
+    }
+
+    suspend fun setIsChatOpen(open: Boolean) {
+        context.bhavnaPrefs.edit { prefs ->
+            prefs[Keys.IS_CHAT_OPEN] = open
+        }
+    }
+
+    suspend fun setChatDraftText(text: String) {
+        context.bhavnaPrefs.edit { prefs ->
+            if (text.isEmpty()) {
+                prefs.remove(Keys.CHAT_DRAFT_TEXT)
+            } else {
+                prefs[Keys.CHAT_DRAFT_TEXT] = text.take(4000)
+            }
+        }
+    }
+
+    suspend fun setPendingChatImageUri(uriString: String?) {
+        context.bhavnaPrefs.edit { prefs ->
+            if (uriString.isNullOrBlank()) {
+                prefs.remove(Keys.PENDING_CHAT_IMAGE_URI)
+            } else {
+                prefs[Keys.PENDING_CHAT_IMAGE_URI] = uriString
+            }
+        }
+    }
+
+    suspend fun setPendingCameraUri(uriString: String?) {
+        context.bhavnaPrefs.edit { prefs ->
+            if (uriString.isNullOrBlank()) {
+                prefs.remove(Keys.PENDING_CAMERA_URI)
+            } else {
+                prefs[Keys.PENDING_CAMERA_URI] = uriString
             }
         }
     }

@@ -1,6 +1,6 @@
 {
-  "name": "Bhavna",
-  "description": "Voice-first AI personal assistant with a glowing interactive orb, custom themes, persistent memory, reminders, and routines.",
+  "name": "Kamal X Bhavna",
+  "description": "Kamal X Bhavna — multimodal voice & chat AI personal assistant with glowing orb themes, persistent memory, screen control, and floating assistant.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

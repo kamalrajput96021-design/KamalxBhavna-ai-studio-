@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
@@ -252,20 +253,16 @@ class DeviceController(private val context: Context) {
                 val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(dialIntent)
-                DeviceActionResult(true, "Opening dialer for $digits.")
+                DeviceActionResult(true, "Opening Phone dialer for $digits. Tap Call to confirm.")
             } else {
-                val dialerResult = openAppByName("Phone")
-                if (dialerResult.executed) {
-                    DeviceActionResult(true, "Opened Phone dialer.")
-                } else {
-                    val dialIntent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(dialIntent)
-                    DeviceActionResult(true, "Opened Phone dialer.")
-                }
+                val dialIntent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(dialIntent)
+                val promptTarget = if (target.isNotBlank()) " Select $target and tap Call to confirm." else " Tap Call to confirm."
+                DeviceActionResult(true, "Opened Phone dialer.$promptTarget")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed opening dialer", e)
-            DeviceActionResult(false, "Could not open phone dialer.")
+            DeviceActionResult(false, "Could not open phone dialer on this device.")
         }
     }
 
@@ -331,6 +328,12 @@ class DeviceController(private val context: Context) {
             return DeviceActionResult(false, "Please tell me which app you want to open.")
         }
 
+        val mappedHindi = HINDI_APP_MAP[query.lowercase()] ?: query
+        val normalizedQuery = normalizeAppToken(mappedHindi)
+        if (normalizedQuery == "settings" || normalizedQuery == "setting") {
+            return openSettings(Settings.ACTION_SETTINGS, Settings.ACTION_SETTINGS, "Device Settings")
+        }
+
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -340,7 +343,6 @@ class DeviceController(private val context: Context) {
             pm.queryIntentActivities(mainIntent, 0)
         }
 
-        val normalizedQuery = normalizeAppToken(query)
         val aliasKeywords = APP_ALIASES[normalizedQuery] ?: listOf(normalizedQuery)
 
         val exactOrStarts = apps.firstOrNull { resolveInfo ->
@@ -361,17 +363,19 @@ class DeviceController(private val context: Context) {
         }
 
         if (partial == null) {
-            return DeviceActionResult(
-                executed = false,
-                statusMessage = "I couldn't find an installed app named '$query' on your phone."
-            )
+            return trySystemAppFallback(normalizedQuery, query)
+                ?: DeviceActionResult(
+                    executed = false,
+                    statusMessage = "I couldn't find an installed app named '$query' on your phone."
+                )
         }
 
         val launchIntent = pm.getLaunchIntentForPackage(partial.activityInfo.packageName)
-            ?: return DeviceActionResult(
-                executed = false,
-                statusMessage = "Unable to launch '${partial.loadLabel(pm)}'."
-            )
+            ?: return trySystemAppFallback(normalizedQuery, query)
+                ?: DeviceActionResult(
+                    executed = false,
+                    statusMessage = "Unable to launch '${partial.loadLabel(pm)}'."
+                )
 
         return try {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -381,6 +385,28 @@ class DeviceController(private val context: Context) {
         } catch (e: Exception) {
             Log.e(TAG, "Failed launching ${partial.activityInfo.packageName}", e)
             DeviceActionResult(false, "Failed to open '$query': ${e.localizedMessage ?: "unknown error"}.")
+        }
+    }
+
+    private fun trySystemAppFallback(normalizedQuery: String, originalQuery: String): DeviceActionResult? {
+        val fallbackSpec: Pair<Intent, String>? = when (normalizedQuery) {
+            "camera" -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA) to "Camera"
+            "gallery", "photos" -> Intent(Intent.ACTION_VIEW).apply {
+                type = "image/*"
+            } to "Gallery"
+            "chrome", "browser" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")) to "Browser"
+            "youtube", "yt" -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")) to "YouTube"
+            "phone", "dialer", "call" -> Intent(Intent.ACTION_DIAL) to "Phone dialer"
+            else -> null
+        }
+        val (intent, label) = fallbackSpec ?: return null
+        return try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            DeviceActionResult(true, "Opened $label.")
+        } catch (e: Exception) {
+            Log.w(TAG, "System fallback failed for $originalQuery", e)
+            null
         }
     }
 
@@ -444,6 +470,22 @@ class DeviceController(private val context: Context) {
         raw.lowercase().replace(Regex("[^a-z0-9]"), "")
 
     companion object {
+        private val HINDI_APP_MAP = mapOf(
+            "यूट्यूब" to "youtube",
+            "क्रोम" to "chrome",
+            "गैलरी" to "gallery",
+            "फोटो" to "photos",
+            "कैमरा" to "camera",
+            "सेटिंग" to "settings",
+            "सेटिंग्स" to "settings",
+            "फोन" to "phone",
+            "डायलर" to "dialer",
+            "कैलकुलेटर" to "calculator",
+            "व्हाट्सएप" to "whatsapp",
+            "इंस्टाग्राम" to "instagram",
+            "मैप्स" to "maps"
+        )
+
         private val APP_ALIASES = mapOf(
             "youtube" to listOf("youtube"),
             "yt" to listOf("youtube"),

@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,10 +38,11 @@ import kotlin.math.sqrt
 private const val TAG = "VoiceEngine"
 private const val SAMPLE_RATE = 16000
 private const val FRAME_SAMPLES = 320 // 20ms at 16kHz
-private const val PRE_ROLL_FRAMES = 20 // 400ms pre-roll
-private const val SILENCE_END_FRAMES = 45 // 900ms natural pause after speaking
-private const val MIN_VOICED_FRAMES = 10 // 200ms minimum real speech
+private const val PRE_ROLL_FRAMES = 16 // 320ms pre-roll
+private const val SILENCE_END_FRAMES = 32 // 640ms crisp natural end-of-speech pause
+private const val MIN_VOICED_FRAMES = 8 // 160ms minimum real speech
 private const val MAX_CAPTURE_FRAMES = 1100 // 22s safety cap
+private const val SENTENCE_PAUSE_MS = 160L
 
 class VoiceEngine(context: Context) {
 
@@ -56,6 +58,8 @@ class VoiceEngine(context: Context) {
     private var processingBusy = false
     @Volatile
     private var resumeCaptureAfterMs = 0L
+    @Volatile
+    private var activeFinalUtteranceId: String? = null
 
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
@@ -83,19 +87,31 @@ class VoiceEngine(context: Context) {
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        resumeCaptureAfterMs = System.currentTimeMillis() + 340L
-                        _isSpeaking.value = false
+                        val expectedFinal = activeFinalUtteranceId
+                        if (expectedFinal == null || utteranceId == expectedFinal) {
+                            activeFinalUtteranceId = null
+                            resumeCaptureAfterMs = System.currentTimeMillis() + 240L
+                            _isSpeaking.value = false
+                        }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        resumeCaptureAfterMs = System.currentTimeMillis() + 250L
-                        _isSpeaking.value = false
+                        val expectedFinal = activeFinalUtteranceId
+                        if (expectedFinal == null || utteranceId == expectedFinal) {
+                            activeFinalUtteranceId = null
+                            resumeCaptureAfterMs = System.currentTimeMillis() + 220L
+                            _isSpeaking.value = false
+                        }
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        resumeCaptureAfterMs = System.currentTimeMillis() + 250L
-                        _isSpeaking.value = false
+                        val expectedFinal = activeFinalUtteranceId
+                        if (expectedFinal == null || utteranceId == expectedFinal) {
+                            activeFinalUtteranceId = null
+                            resumeCaptureAfterMs = System.currentTimeMillis() + 220L
+                            _isSpeaking.value = false
+                        }
                     }
                 })
             }
@@ -151,97 +167,120 @@ class VoiceEngine(context: Context) {
                 }
                 val bufferBytes = max(minBuf, FRAME_SAMPLES * 2 * 8)
 
-                recorder = createAudioRecord(bufferBytes)
-                if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    recorder?.release()
-                    withContext(Dispatchers.Main) {
-                        _isListening.value = false
-                        onError("Microphone permission is required or mic is busy in another app.")
-                    }
-                    return@launch
-                }
-
-                val sessionId = recorder.audioSessionId
-                if (AcousticEchoCanceler.isAvailable()) {
-                    echoCanceler = runCatching {
-                        AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
-                    }.getOrNull()
-                }
-                if (NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor = runCatching {
-                        NoiseSuppressor.create(sessionId)?.apply { enabled = true }
-                    }.getOrNull()
-                }
-
-                recorder.startRecording()
-                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    withContext(Dispatchers.Main) {
-                        _isListening.value = false
-                        onError("Could not start microphone capture.")
-                    }
-                    return@launch
-                }
-
-                val frameShorts = ShortArray(FRAME_SAMPLES)
-                val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 2)
-                var pcmOut = ByteArrayOutputStream()
-                var capturing = false
-                var speechConfirmFrames = 0
-                var voicedFrames = 0
-                var totalCapturedFrames = 0
-                var silenceFrames = 0
-                var noiseFloor = 260.0
-                var calibrationFrames = 0
-
-                while (isActive) {
-                    val readCount = recorder.read(frameShorts, 0, FRAME_SAMPLES)
-                    if (readCount <= 0) {
-                        if (readCount == AudioRecord.ERROR_INVALID_OPERATION ||
-                            readCount == AudioRecord.ERROR_DEAD_OBJECT
-                        ) {
-                            break
+                var recoveryAttempts = 0
+                var exitNormally = false
+                while (isActive && !exitNormally) {
+                    recorder = createAudioRecord(bufferBytes)
+                    if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                        recorder?.release()
+                        recorder = null
+                        if (!singleShot && recoveryAttempts < 2 && isActive) {
+                            recoveryAttempts++
+                            delay(350L)
+                            continue
                         }
-                        continue
+                        withContext(Dispatchers.Main) {
+                            _isListening.value = false
+                            onError("Microphone permission is required or mic is busy in another app.")
+                        }
+                        return@launch
                     }
 
-                    val now = System.currentTimeMillis()
-                    if (processingBusy || _isSpeaking.value || now < resumeCaptureAfterMs) {
-                        if (capturing) {
-                            capturing = false
-                            pcmOut.reset()
-                        }
-                        speechConfirmFrames = 0
-                        voicedFrames = 0
-                        totalCapturedFrames = 0
-                        silenceFrames = 0
-                        preRoll.clear()
-                        _audioLevel.value = 0f
-                        continue
+                    val sessionId = recorder.audioSessionId
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        echoCanceler = runCatching {
+                            AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+                        }.getOrNull()
+                    }
+                    if (NoiseSuppressor.isAvailable()) {
+                        noiseSuppressor = runCatching {
+                            NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                        }.getOrNull()
                     }
 
-                    val rms = computeRms(frameShorts, readCount)
-                    val levelNormalized = ((rms - 120.0) / 3200.0).toFloat().coerceIn(0.04f, 1f)
-                    _audioLevel.value = if (capturing) max(levelNormalized, 0.18f) else levelNormalized * 0.45f
+                    recorder.startRecording()
+                    if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                        runCatching { echoCanceler?.release() }
+                        runCatching { noiseSuppressor?.release() }
+                        runCatching { recorder.release() }
+                        echoCanceler = null
+                        noiseSuppressor = null
+                        recorder = null
+                        if (!singleShot && recoveryAttempts < 2 && isActive) {
+                            recoveryAttempts++
+                            delay(350L)
+                            continue
+                        }
+                        withContext(Dispatchers.Main) {
+                            _isListening.value = false
+                            onError("Could not start microphone capture.")
+                        }
+                        return@launch
+                    }
 
-                    val frameBytes = shortsToLittleEndianBytes(frameShorts, readCount)
+                    recoveryAttempts = 0
+                    val frameShorts = ShortArray(FRAME_SAMPLES)
+                    val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 2)
+                    var pcmOut = ByteArrayOutputStream()
+                    var capturing = false
+                    var speechConfirmFrames = 0
+                    var voicedFrames = 0
+                    var totalCapturedFrames = 0
+                    var silenceFrames = 0
+                    var noiseFloor = 240.0
+                    var calibrationFrames = 0
+                    var recorderDied = false
 
-                    if (!capturing) {
-                        if (calibrationFrames < 12) {
-                            noiseFloor = (noiseFloor * 0.75) + (rms * 0.25)
-                            calibrationFrames++
-                        } else if (rms < noiseFloor * 2.0) {
-                            noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
+                    while (isActive) {
+                        val readCount = recorder.read(frameShorts, 0, FRAME_SAMPLES)
+                        if (readCount <= 0) {
+                            if (readCount == AudioRecord.ERROR_INVALID_OPERATION ||
+                                readCount == AudioRecord.ERROR_DEAD_OBJECT
+                            ) {
+                                recorderDied = true
+                                break
+                            }
+                            continue
                         }
 
-                        if (preRoll.size >= PRE_ROLL_FRAMES) {
-                            preRoll.removeFirst()
+                        val now = System.currentTimeMillis()
+                        if (processingBusy || _isSpeaking.value || now < resumeCaptureAfterMs) {
+                            if (capturing) {
+                                capturing = false
+                                pcmOut.reset()
+                            }
+                            speechConfirmFrames = 0
+                            voicedFrames = 0
+                            totalCapturedFrames = 0
+                            silenceFrames = 0
+                            preRoll.clear()
+                            _audioLevel.value = 0f
+                            continue
                         }
-                        preRoll.addLast(frameBytes)
 
-                        val startThreshold = max(420.0, noiseFloor * 2.55)
-                        if (rms >= startThreshold) {
-                            speechConfirmFrames++
-                            if (speechConfirmFrames >= 4) {
+                        val rms = computeRms(frameShorts, readCount)
+                        val levelNormalized = ((rms - 120.0) / 3200.0).toFloat().coerceIn(0.04f, 1f)
+                        _audioLevel.value = if (capturing) max(levelNormalized, 0.18f) else levelNormalized * 0.45f
+
+                        val frameBytes = shortsToLittleEndianBytes(frameShorts, readCount)
+
+                        if (!capturing) {
+                            if (calibrationFrames < 10) {
+                                noiseFloor = (noiseFloor * 0.72) + (rms * 0.28)
+                                calibrationFrames++
+                            } else if (rms < noiseFloor * 2.0) {
+                                noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
+                            }
+
+                            if (preRoll.size >= PRE_ROLL_FRAMES) {
+                                preRoll.removeFirst()
+                            }
+                            preRoll.addLast(frameBytes)
+
+                            val startThreshold = max(390.0, noiseFloor * 2.45)
+                            if (rms >= startThreshold) {
+                                speechConfirmFrames++
+                                if (speechConfirmFrames >= 3) {
                                 capturing = true
                                 pcmOut = ByteArrayOutputStream()
                                 for (p in preRoll) {
@@ -288,10 +327,31 @@ class VoiceEngine(context: Context) {
                                     onSpeechCaptured(wavBytes)
                                 }
                                 if (singleShot) {
+                                    exitNormally = true
                                     break
                                 }
                             }
                         }
+                    }
+                }
+
+                    runCatching { echoCanceler?.release() }
+                    runCatching { noiseSuppressor?.release() }
+                    runCatching {
+                        if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder?.stop()
+                        }
+                    }
+                    runCatching { recorder?.release() }
+                    echoCanceler = null
+                    noiseSuppressor = null
+                    recorder = null
+
+                    if (recorderDied && !singleShot && recoveryAttempts < 2 && isActive) {
+                        recoveryAttempts++
+                        delay(350L)
+                    } else {
+                        exitNormally = true
                     }
                 }
             } catch (e: Exception) {
@@ -544,11 +604,22 @@ class VoiceEngine(context: Context) {
             }
             tts?.setSpeechRate(voiceOption.ttsRate)
 
-            val utteranceId = UUID.randomUUID().toString()
+            val segments = splitIntoSpeechSegments(cleanText)
+            val batchId = UUID.randomUUID().toString()
+            val finalId = "${batchId}_${segments.lastIndex}"
+            activeFinalUtteranceId = finalId
             _isSpeaking.value = true
-            tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+
+            segments.forEachIndexed { index, segment ->
+                val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                if (index > 0) {
+                    tts?.playSilentUtterance(SENTENCE_PAUSE_MS, TextToSpeech.QUEUE_ADD, "${batchId}_pause_$index")
+                }
+                tts?.speak(segment, queueMode, null, "${batchId}_$index")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "TTS speak failed", e)
+            activeFinalUtteranceId = null
             _isSpeaking.value = false
         }
     }
@@ -588,6 +659,7 @@ class VoiceEngine(context: Context) {
     }
 
     fun stopSpeaking() {
+        activeFinalUtteranceId = null
         _isSpeaking.value = false
         resumeCaptureAfterMs = System.currentTimeMillis() + 180L
         try {
@@ -655,6 +727,26 @@ class VoiceEngine(context: Context) {
                 return TtsVoiceGender.FEMALE
             }
             return TtsVoiceGender.UNKNOWN
+        }
+
+        fun splitIntoSpeechSegments(cleanText: String): List<String> {
+            val trimmed = cleanText.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val rawParts = trimmed.split(Regex("(?<=[.!?।;\\n])\\s+"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (rawParts.size <= 1) return listOf(trimmed)
+
+            val merged = mutableListOf<String>()
+            for (part in rawParts) {
+                val last = merged.lastOrNull()
+                if (last != null && (last.length < 14 || part.length < 10) && (last.length + part.length + 1) <= 220) {
+                    merged[merged.lastIndex] = "$last $part"
+                } else {
+                    merged.add(part)
+                }
+            }
+            return merged
         }
 
         private fun computeRms(samples: ShortArray, count: Int): Double {

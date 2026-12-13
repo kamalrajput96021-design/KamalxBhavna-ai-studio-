@@ -146,7 +146,9 @@ class BhavnaAccessibilityService : AccessibilityService() {
         }
 
         val candidates = root.findAccessibilityNodeInfosByText(clean).orEmpty()
-        val matchedNode = candidates.firstOrNull() ?: findNodeByTextOrDesc(root, clean)
+        val matchedNode = candidates.firstOrNull { it.isVisibleToUser && !it.isPassword }
+            ?: candidates.firstOrNull()
+            ?: findNodeByTextOrDesc(root, clean)
             ?: return Result.failure(IllegalStateException("Could not find '$clean' on the current screen."))
 
         var clickable: AccessibilityNodeInfo? = matchedNode

@@ -146,4 +146,40 @@ class BhavnaModelsTest {
         )
         assertEquals("Line 1\n\"Quoted\"!", decoded)
     }
+
+    @Test
+    fun `speech segmentation splits multi-sentence replies and merges tiny fragments`() {
+        val single = com.example.voice.VoiceEngine.splitIntoSpeechSegments("Namaste, main Kamal X Bhavna hoon.")
+        assertEquals(listOf("Namaste, main Kamal X Bhavna hoon."), single)
+
+        val multi = com.example.voice.VoiceEngine.splitIntoSpeechSegments(
+            "Maine YouTube khol diya hai. Aage aur kya madad karun?"
+        )
+        assertEquals(2, multi.size)
+        assertEquals("Maine YouTube khol diya hai.", multi[0])
+        assertEquals("Aage aur kya madad karun?", multi[1])
+
+        val mergedTiny = com.example.voice.VoiceEngine.splitIntoSpeechSegments("Ok. Main abhi dekh raha hoon.")
+        assertEquals(1, mergedTiny.size)
+        assertEquals("Ok. Main abhi dekh raha hoon.", mergedTiny[0])
+
+        val hindiDanda = com.example.voice.VoiceEngine.splitIntoSpeechSegments(
+            "Kamera khol diya gaya hai। Aap photo le sakte hain।"
+        )
+        assertEquals(2, hindiDanda.size)
+    }
+
+    @Test
+    fun `chat saved state handle keys are non-blank and distinct`() {
+        val keys = listOf(
+            com.example.viewmodel.BhavnaViewModel.KEY_IS_CHAT_OPEN,
+            com.example.viewmodel.BhavnaViewModel.KEY_ACTIVE_CHAT_ID,
+            com.example.viewmodel.BhavnaViewModel.KEY_CHAT_DRAFT_TEXT,
+            com.example.viewmodel.BhavnaViewModel.KEY_PENDING_IMAGE_URI,
+            com.example.viewmodel.BhavnaViewModel.KEY_PENDING_CAMERA_URI,
+            com.example.viewmodel.BhavnaViewModel.KEY_AUTO_FOCUS_KEYBOARD
+        )
+        org.junit.Assert.assertTrue(keys.all { it.isNotBlank() })
+        assertEquals(keys.size, keys.toSet().size)
+    }
 }

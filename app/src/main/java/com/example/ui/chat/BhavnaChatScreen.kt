@@ -114,6 +114,7 @@ fun BhavnaChatScreen(
     sessions: List<ChatSession>,
     activeChatId: String,
     messages: List<ChatMessage>,
+    draftText: String,
     pendingImageUri: String?,
     isAttachingImage: Boolean,
     isGeneratingReply: Boolean,
@@ -122,11 +123,15 @@ fun BhavnaChatScreen(
     isSpeaking: Boolean,
     partialTranscript: String,
     autoFocusKeyboard: Boolean,
+    onAutoFocusConsumed: () -> Unit,
+    onDraftTextChange: (String) -> Unit,
     onCloseChat: () -> Unit,
     onNewChat: () -> Unit,
     onSelectChat: (String) -> Unit,
     onDeleteChat: (String) -> Unit,
-    onAttachImageUri: (Uri) -> Unit,
+    onGalleryPicked: (Uri?) -> Unit,
+    onPrepareCameraUri: () -> Uri,
+    onCameraCaptureResult: (Boolean) -> Unit,
     onClearPendingImage: () -> Unit,
     onSendMessage: (String) -> Unit,
     onRegenerateLast: () -> Unit,
@@ -140,9 +145,7 @@ fun BhavnaChatScreen(
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
-    var inputText by remember { mutableStateOf("") }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     BackHandler {
         onCloseChat()
@@ -152,12 +155,13 @@ fun BhavnaChatScreen(
         if (autoFocusKeyboard) {
             focusRequester.requestFocus()
             keyboardController?.show()
+            onAutoFocusConsumed()
         }
     }
 
     LaunchedEffect(isChatMicListening, partialTranscript) {
         if (isChatMicListening && partialTranscript.isNotBlank()) {
-            inputText = partialTranscript
+            onDraftTextChange(partialTranscript)
         }
     }
 
@@ -171,24 +175,18 @@ fun BhavnaChatScreen(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            onAttachImageUri(uri)
-        }
+        onGalleryPicked(uri)
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val captured = pendingCameraUri
-        pendingCameraUri = null
-        if (success && captured != null) {
-            onAttachImageUri(captured)
-        }
+        onCameraCaptureResult(success)
     }
 
     val activeTitle = remember(sessions, activeChatId) {
         sessions.firstOrNull { it.id == activeChatId }?.title?.takeIf { it.isNotBlank() }
-            ?: "Bhavna Chat"
+            ?: "Kamal X Bhavna"
     }
 
     val lastModelMessageId = remember(messages) {
@@ -306,7 +304,7 @@ fun BhavnaChatScreen(
                     ChatEmptyWelcome(
                         activeTheme = activeTheme,
                         onSelectStarter = { starter ->
-                            inputText = ""
+                            onDraftTextChange("")
                             onSendMessage(starter)
                         },
                         onPickPhoto = {
@@ -454,8 +452,7 @@ fun BhavnaChatScreen(
 
                     IconButton(
                         onClick = {
-                            val uri = ImageUtils.createCameraPhotoUri(context)
-                            pendingCameraUri = uri
+                            val uri = onPrepareCameraUri()
                             cameraLauncher.launch(uri)
                         },
                         modifier = Modifier
@@ -488,8 +485,8 @@ fun BhavnaChatScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             BasicTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
+                                value = draftText,
+                                onValueChange = onDraftTextChange,
                                 maxLines = 5,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     color = TextPrimary
@@ -498,9 +495,9 @@ fun BhavnaChatScreen(
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(
                                     onSend = {
-                                        if ((inputText.isNotBlank() || pendingImageUri != null) && !isGeneratingReply) {
-                                            val toSend = inputText
-                                            inputText = ""
+                                        if ((draftText.isNotBlank() || pendingImageUri != null) && !isGeneratingReply) {
+                                            val toSend = draftText
+                                            onDraftTextChange("")
                                             onSendMessage(toSend)
                                         }
                                     }
@@ -510,9 +507,9 @@ fun BhavnaChatScreen(
                                     .focusRequester(focusRequester)
                                     .testTag("chat_message_input"),
                                 decorationBox = { innerTextField ->
-                                    if (inputText.isEmpty()) {
+                                    if (draftText.isEmpty()) {
                                         Text(
-                                            text = if (isChatMicListening) "Listening..." else "Message Bhavna...",
+                                            text = if (isChatMicListening) "Listening..." else "Message Kamal X Bhavna...",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = if (isChatMicListening) activeTheme.primaryGlow else TextMuted
                                         )
@@ -547,12 +544,12 @@ fun BhavnaChatScreen(
                         )
                     }
 
-                    val canSend = (inputText.isNotBlank() || pendingImageUri != null) && !isGeneratingReply
+                    val canSend = (draftText.isNotBlank() || pendingImageUri != null) && !isGeneratingReply
                     IconButton(
                         onClick = {
                             if (canSend) {
-                                val toSend = inputText
-                                inputText = ""
+                                val toSend = draftText
+                                onDraftTextChange("")
                                 onSendMessage(toSend)
                             }
                         },
@@ -721,7 +718,7 @@ private fun ChatEmptyWelcome(
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "Ask Bhavna Anything",
+            text = "Ask Kamal X Bhavna",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimary
