@@ -6,8 +6,12 @@ import com.example.model.DeviceActionType
 import com.example.model.UserProfile
 import com.example.model.VoiceOption
 import com.example.ui.theme.OrbColorTheme
+import com.google.firebase.ai.type.ThinkingLevel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BhavnaModelsTest {
@@ -181,5 +185,90 @@ class BhavnaModelsTest {
         )
         org.junit.Assert.assertTrue(keys.all { it.isNotBlank() })
         assertEquals(keys.size, keys.toSet().size)
+    }
+
+    @Test
+    fun `thinking level resolves LOW for supported models and omits config when unsupported`() {
+        assertEquals(
+            ThinkingLevel.LOW,
+            BhavnaAiService.resolveSupportedThinkingLevel("gemini-4-hydrogen")
+        )
+        assertEquals(
+            ThinkingLevel.LOW,
+            BhavnaAiService.resolveSupportedThinkingLevel("gemini-3.5-flash-lite")
+        )
+        assertEquals(
+            ThinkingLevel.LOW,
+            BhavnaAiService.resolveSupportedThinkingLevel("gemini-3.8-flash")
+        )
+        assertEquals(
+            ThinkingLevel.LOW,
+            BhavnaAiService.resolveSupportedThinkingLevel("gemini-4-argon")
+        )
+        // Models where LOW is unsupported omit thinkingConfig completely (null)
+        assertNull(BhavnaAiService.resolveSupportedThinkingLevel("gemini-nano-banana-2.1"))
+        assertNull(BhavnaAiService.resolveSupportedThinkingLevel("custom-legacy-model"))
+    }
+
+    @Test
+    fun `thinking config error classifier detects model rejection without matching app check`() {
+        assertTrue(
+            BhavnaAiService.isThinkingConfigError(
+                IllegalArgumentException(
+                    "Thinking level MINIMAL is not supported for this model. Please retry with other thinking level."
+                )
+            )
+        )
+        assertFalse(
+            BhavnaAiService.isThinkingConfigError(
+                IllegalStateException("Firebase App Check token is invalid for thinking level check.")
+            )
+        )
+        assertFalse(
+            BhavnaAiService.isThinkingConfigError(IllegalStateException("Network unavailable"))
+        )
+    }
+
+    @Test
+    fun `hello chat recovers automatically if a model rejects thinking config`() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val reply = BhavnaAiService.executeWithCompatibilityFallback(
+            primary = "gemini-4-hydrogen:LOW",
+            primaryNoThinking = "gemini-4-hydrogen:NONE",
+            fallback = "gemini-3.5-flash-lite:LOW",
+            fallbackNoThinking = "gemini-3.5-flash-lite:NONE"
+        ) { target ->
+            attempts += target
+            if (target == "gemini-4-hydrogen:LOW") {
+                throw IllegalArgumentException(
+                    "Thinking level MINIMAL is not supported for this model. Please retry with other thinking level."
+                )
+            }
+            "Hello! Main Bhavna hoon, bataiye main aapki kya madad kar sakti hoon?"
+        }
+
+        assertEquals(listOf("gemini-4-hydrogen:LOW", "gemini-4-hydrogen:NONE"), attempts)
+        assertTrue(reply.startsWith("Hello!"))
+    }
+
+    @Test
+    fun `fallback model also omits thinking config if primary and fallback reject it`() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val reply = BhavnaAiService.executeWithCompatibilityFallback(
+            primary = "primary:LOW",
+            primaryNoThinking = "primary:NONE",
+            fallback = "fallback:LOW",
+            fallbackNoThinking = "fallback:NONE"
+        ) { target ->
+            attempts += target
+            when (target) {
+                "primary:LOW", "primary:NONE", "fallback:LOW" ->
+                    throw IllegalArgumentException("Unsupported thinking_level for this model.")
+                else -> "Namaste! Hello from Kamal X Bhavna."
+            }
+        }
+
+        assertEquals(listOf("primary:LOW", "primary:NONE", "fallback:LOW", "fallback:NONE"), attempts)
+        assertEquals("Namaste! Hello from Kamal X Bhavna.", reply)
     }
 }

@@ -29,6 +29,8 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "BhavnaAiService"
+private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
 private const val VOICE_PRIMARY_TIMEOUT_MS = 18_000L
 private const val CHAT_PRIMARY_TIMEOUT_MS = 24_000L
 private const val FALLBACK_TIMEOUT_MS = 32_000L
@@ -119,12 +121,14 @@ class BhavnaAiService {
         )
     )
 
-    private fun structuredConfig(level: ThinkingLevel) = generationConfig {
+    private fun structuredConfig(level: ThinkingLevel?) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = assistantResponseSchema
         maxOutputTokens = 8192
-        thinkingConfig = thinkingConfig {
-            thinkingLevel = level
+        if (level != null) {
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
         }
     }
 
@@ -234,7 +238,7 @@ class BhavnaAiService {
 
     private fun createStructuredModel(
         modelName: String,
-        level: ThinkingLevel,
+        level: ThinkingLevel?,
         systemInstruction: Content
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
@@ -242,66 +246,60 @@ class BhavnaAiService {
         systemInstruction = systemInstruction
     )
 
-    private val primaryPingModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = generationConfig {
-                maxOutputTokens = 256
+    private fun createPingModel(
+        modelName: String,
+        level: ThinkingLevel?
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            maxOutputTokens = 256
+            if (level != null) {
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                    thinkingLevel = level
                 }
             }
+        }
+    )
+
+    private val primaryPingModel by lazy {
+        createPingModel(
+            modelName = PRIMARY_MODEL_NAME,
+            level = resolveSupportedThinkingLevel(PRIMARY_MODEL_NAME)
         )
+    }
+
+    private val primaryPingModelNoThinking by lazy {
+        createPingModel(modelName = PRIMARY_MODEL_NAME, level = null)
     }
 
     private val fallbackPingModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = generationConfig {
-                maxOutputTokens = 256
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MINIMAL
-                }
-            }
+        createPingModel(
+            modelName = FALLBACK_MODEL_NAME,
+            level = resolveSupportedThinkingLevel(FALLBACK_MODEL_NAME)
         )
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
+    private val fallbackPingModelNoThinking by lazy {
+        createPingModel(modelName = FALLBACK_MODEL_NAME, level = null)
     }
 
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
+        primaryNoThinking: GenerativeModel,
         fallback: GenerativeModel,
+        fallbackNoThinking: GenerativeModel,
         primaryTimeoutMs: Long = CHAT_PRIMARY_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
-    ): T {
-        try {
-            return withTimeout(primaryTimeoutMs) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${primaryTimeoutMs}ms; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
-            }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
-        }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-    }
+    ): T = executeWithCompatibilityFallback(
+        primary = primary,
+        primaryNoThinking = primaryNoThinking,
+        fallback = fallback,
+        fallbackNoThinking = fallbackNoThinking,
+        primaryTimeoutMs = primaryTimeoutMs,
+        fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
+        onWarn = { msg, err -> Log.w(TAG, msg, err) },
+        block = block
+    )
 
     suspend fun askBhavna(
         userMessage: String,
@@ -331,11 +329,14 @@ class BhavnaAiService {
             routines = routines,
             chatMode = chatMode
         )
-        val thinkingLevel = if (imageBitmap != null) ThinkingLevel.LOW else ThinkingLevel.MINIMAL
+        val primaryLevel = resolveSupportedThinkingLevel(PRIMARY_MODEL_NAME)
+        val fallbackLevel = resolveSupportedThinkingLevel(FALLBACK_MODEL_NAME)
         val primaryTimeout = if (chatMode) CHAT_PRIMARY_TIMEOUT_MS else VOICE_PRIMARY_TIMEOUT_MS
         val boundedHistory = if (chatMode) history else history.takeLast(12)
-        val primary = createStructuredModel("gemini-4-hydrogen", thinkingLevel, sysInstruction)
-        val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sysInstruction)
+        val primary = createStructuredModel(PRIMARY_MODEL_NAME, primaryLevel, sysInstruction)
+        val primaryNoThinking = createStructuredModel(PRIMARY_MODEL_NAME, null, sysInstruction)
+        val fallback = createStructuredModel(FALLBACK_MODEL_NAME, fallbackLevel, sysInstruction)
+        val fallbackNoThinking = createStructuredModel(FALLBACK_MODEL_NAME, null, sysInstruction)
 
         val effectiveText = userMessage.trim().ifBlank {
             if (imageBitmap != null) "Please analyze and explain this image clearly." else ""
@@ -347,7 +348,13 @@ class BhavnaAiService {
             text(effectiveText)
         }
 
-        val jsonText = runWithFallback(primary, fallback, primaryTimeoutMs = primaryTimeout) { model ->
+        val jsonText = runWithFallback(
+            primary = primary,
+            primaryNoThinking = primaryNoThinking,
+            fallback = fallback,
+            fallbackNoThinking = fallbackNoThinking,
+            primaryTimeoutMs = primaryTimeout
+        ) { model ->
             val chat = model.startChat(history = boundedHistory)
             val buffer = StringBuilder()
             chat.sendMessageStream(userContent).collect { chunk ->
@@ -387,8 +394,12 @@ class BhavnaAiService {
             routines = routines,
             chatMode = chatMode
         )
-        val primary = createStructuredModel("gemini-4-hydrogen", ThinkingLevel.MINIMAL, sysInstruction)
-        val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sysInstruction)
+        val primaryLevel = resolveSupportedThinkingLevel(PRIMARY_MODEL_NAME)
+        val fallbackLevel = resolveSupportedThinkingLevel(FALLBACK_MODEL_NAME)
+        val primary = createStructuredModel(PRIMARY_MODEL_NAME, primaryLevel, sysInstruction)
+        val primaryNoThinking = createStructuredModel(PRIMARY_MODEL_NAME, null, sysInstruction)
+        val fallback = createStructuredModel(FALLBACK_MODEL_NAME, fallbackLevel, sysInstruction)
+        val fallbackNoThinking = createStructuredModel(FALLBACK_MODEL_NAME, null, sysInstruction)
         val primaryTimeout = if (chatMode) CHAT_PRIMARY_TIMEOUT_MS else VOICE_PRIMARY_TIMEOUT_MS
         val boundedHistory = if (chatMode) history else history.takeLast(12)
 
@@ -402,7 +413,13 @@ class BhavnaAiService {
             )
         }
 
-        val jsonText = runWithFallback(primary, fallback, primaryTimeoutMs = primaryTimeout) { model ->
+        val jsonText = runWithFallback(
+            primary = primary,
+            primaryNoThinking = primaryNoThinking,
+            fallback = fallback,
+            fallbackNoThinking = fallbackNoThinking,
+            primaryTimeoutMs = primaryTimeout
+        ) { model ->
             val chat = model.startChat(history = boundedHistory)
             val buffer = StringBuilder()
             chat.sendMessageStream(userContent).collect { chunk ->
@@ -558,7 +575,12 @@ class BhavnaAiService {
     }
 
     suspend fun runSelfTestPing(): String {
-        val response = runWithFallback(primaryPingModel, fallbackPingModel) { model ->
+        val response = runWithFallback(
+            primary = primaryPingModel,
+            primaryNoThinking = primaryPingModelNoThinking,
+            fallback = fallbackPingModel,
+            fallbackNoThinking = fallbackPingModelNoThinking
+        ) { model ->
             val buffer = StringBuilder()
             model.generateContentStream("Reply with exactly: Bhavna AI online.").collect { chunk ->
                 val delta = chunk.text
@@ -570,6 +592,109 @@ class BhavnaAiService {
     }
 
     companion object {
+        private val MODELS_SUPPORTING_LOW_THINKING = setOf(
+            "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-4-argon"
+        )
+
+        /**
+         * Resolves a model-compatible ThinkingLevel (preferring LOW) and never emits MINIMAL.
+         * Returns null when the model does not support LOW so thinkingConfig is omitted cleanly.
+         */
+        fun resolveSupportedThinkingLevel(modelName: String): ThinkingLevel? {
+            val normalized = modelName.trim().lowercase()
+            return if (normalized in MODELS_SUPPORTING_LOW_THINKING) {
+                ThinkingLevel.LOW
+            } else {
+                null
+            }
+        }
+
+        fun isTransientAiFailure(e: Exception): Boolean {
+            if (e is RequestTimeoutException || e is QuotaExceededException) {
+                return true
+            }
+            if (e is ServerException) {
+                val message = e.message.orEmpty().lowercase()
+                if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                    return false
+                }
+                return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                    TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+            }
+            return false
+        }
+
+        fun isThinkingConfigError(error: Throwable): Boolean {
+            val msg = error.message.orEmpty().lowercase()
+            if ("app check" in msg) return false
+            return "thinking level" in msg ||
+                "thinking_level" in msg ||
+                "thinkingconfig" in msg ||
+                "thinking config" in msg ||
+                "other thinking level" in msg
+        }
+
+        internal suspend fun <M, T> executeWithCompatibilityFallback(
+            primary: M,
+            primaryNoThinking: M,
+            fallback: M,
+            fallbackNoThinking: M,
+            primaryTimeoutMs: Long = CHAT_PRIMARY_TIMEOUT_MS,
+            fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
+            onWarn: (String, Throwable?) -> Unit = { _, _ -> },
+            block: suspend (M) -> T
+        ): T {
+            try {
+                return withTimeout(primaryTimeoutMs) { block(primary) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                onWarn("Primary model timed out after ${primaryTimeoutMs}ms; falling back", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isThinkingConfigError(e)) {
+                    currentCoroutineContext().ensureActive()
+                    onWarn("Primary model rejected thinkingConfig; retrying without thinkingConfig", e)
+                    try {
+                        return withTimeout(primaryTimeoutMs) { block(primaryNoThinking) }
+                    } catch (retryTimeout: TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        onWarn("Primary retry without thinkingConfig timed out; falling back", retryTimeout)
+                    } catch (retryCancel: CancellationException) {
+                        throw retryCancel
+                    } catch (retryErr: Exception) {
+                        if (!isTransientAiFailure(retryErr) && !isThinkingConfigError(retryErr)) {
+                            throw retryErr
+                        }
+                        onWarn("Primary retry failed; falling back to $FALLBACK_MODEL_NAME", retryErr)
+                    }
+                } else {
+                    if (!isTransientAiFailure(e)) {
+                        throw e
+                    }
+                    onWarn("Primary model hit transient error; falling back to $FALLBACK_MODEL_NAME", e)
+                }
+            }
+
+            return try {
+                withTimeout(fallbackTimeoutMs) { block(fallback) }
+            } catch (e: TimeoutCancellationException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isThinkingConfigError(e)) {
+                    throw e
+                }
+                currentCoroutineContext().ensureActive()
+                onWarn("Fallback model rejected thinkingConfig; retrying without thinkingConfig", e)
+                withTimeout(fallbackTimeoutMs) { block(fallbackNoThinking) }
+            }
+        }
+
         fun checkDeveloperIdentityOverride(
             prompt: String,
             language: BhavnaLanguage = BhavnaLanguage.AUTO
